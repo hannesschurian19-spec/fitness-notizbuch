@@ -19,7 +19,7 @@ const LS = {
 
 const OV = 'Übungen';
 const TR_SHEET = 'Trainings';
-const OV_HEAD = ['ID', 'Name', 'Typ', 'Blatt', 'Foto', 'Erstellt', 'Wdh von', 'Wdh bis'];
+const OV_HEAD = ['ID', 'Name', 'Typ', 'Blatt', 'Foto', 'Erstellt', 'Wdh von', 'Wdh bis', 'Sätze'];
 const EX_HEAD = ['Datum', 'Uhrzeit', 'Satz', 'Gewicht', 'Wiederholungen'];
 const DATE_FMT = 'dd.mm.yyyy';
 
@@ -125,7 +125,7 @@ function parseWorkbook(wb) {
       exercises.push({
         id: String(r[0]), name: String(r[1] ?? ''), type: r[2] === 'Körpergewicht' ? 'bw' : 'weight',
         sheet: String(r[3] ?? ''), photo: r[4] ? String(r[4]) : '', created: toISODate(r[5]) || iso(new Date()),
-        rmin: numOrNull(r[6]) ?? 0, rmax: numOrNull(r[7]) ?? 20,
+        rmin: numOrNull(r[6]) ?? 0, rmax: numOrNull(r[7]) ?? 20, sets: numOrNull(r[8]) ?? 0,
       });
     }
   }
@@ -154,10 +154,10 @@ function setDateFormat(ws, col, rows) {
   }
 }
 function overviewSheet(exs) {
-  const aoa = [OV_HEAD, ...exs.map(e => [e.id, e.name, e.type === 'bw' ? 'Körpergewicht' : 'Gewicht', e.sheet, e.photo || '', isoToSerial(e.created), e.rmin, e.rmax])];
+  const aoa = [OV_HEAD, ...exs.map(e => [e.id, e.name, e.type === 'bw' ? 'Körpergewicht' : 'Gewicht', e.sheet, e.photo || '', isoToSerial(e.created), e.rmin, e.rmax, e.sets > 0 ? e.sets : null])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   setDateFormat(ws, 5, exs.length);
-  ws['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 14 }, { wch: 26 }, { wch: 24 }, { wch: 12 }, { wch: 8 }, { wch: 8 }];
+  ws['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 14 }, { wch: 26 }, { wch: 24 }, { wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 7 }];
   return ws;
 }
 function entriesSheet(rows) {
@@ -439,7 +439,13 @@ function compressImage(file, max = 1280, q = 0.8) {
 // Eingabe-Logik einer Übung
 // =====================================================================
 const newSet = () => ({ w: null, r: null, ok: false });
-function newEntry(ex) { return { max: '', sets: Array.from({ length: Math.max(1, lastSets(ex.id).length) }, newSet) }; }
+// Satzanzahl: zuletzt verwendete Anzahl (gespeichert in der Übung), sonst aus den Einträgen
+const defaultSetCount = ex => ex.sets > 0 ? ex.sets : Math.max(1, lastSets(ex.id).length);
+function newEntry(ex) { return { max: '', sets: Array.from({ length: defaultSetCount(ex) }, newSet) }; }
+function setCountOp(ex, entry) {
+  const n = entry.sets.length;
+  return n > 0 && n !== ex.sets ? { t: 'updEx', id: ex.id, patch: { sets: n } } : null;
+}
 
 function setInfo(ex, entry, i) {
   const last = lastSets(ex.id);
@@ -766,7 +772,10 @@ function viewExercise(exId, trId) {
         <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${lm != null ? fmtNum(lm) : '–'}" ${editable ? '' : 'disabled'}></label>
     </div>` : ''}
     <div id="sets">${setsHTML()}</div>
-    ${editable ? '<button class="btn add" data-act="addSet">+ Satz hinzufügen</button>' : ''}
+    ${editable ? `<div class="set-btns">
+      <button class="btn" data-act="delLastSet" ${entry.sets.length > 1 ? '' : 'disabled'}>− Satz entfernen</button>
+      <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>
+    </div>` : ''}
     <div class="actions">
       ${mode === 'view' && !trId ? '<button class="btn primary" data-act="startSingle">Einzelne Übung erfassen</button>' : ''}
       ${mode === 'view' && trId ? '<p class="hint">Starte das Training, um Werte einzutragen.</p>' : ''}
@@ -796,7 +805,10 @@ function updateSetUI(i) {
   const chip = $('.chip', card); if (chip) { chip.classList.toggle('on', s.ok); chip.textContent = (s.ok ? '✓ ' : '') + 'wie letztes Mal'; }
 }
 function persistEntry() { if (cur?.mode === 'training') { const d = draft(); if (d) { d.ex[cur.ex.id] = cur.entry; saveDraft(d); } } }
-function rerenderSets() { $('#sets').innerHTML = setsHTML(); }
+function rerenderSets() {
+  $('#sets').innerHTML = setsHTML();
+  const b = $('[data-act=delLastSet]'); if (b) b.disabled = cur.entry.sets.length <= 1;
+}
 
 // =====================================================================
 // Diagramme
@@ -934,21 +946,23 @@ const ACTIONS = {
     const t = trById(d.trainingId);
     const now = new Date(), date = iso(now), time = hhmm(now);
     const ops = [], errs = [];
+    let rowOps = 0;
     for (const [exId, entry] of Object.entries(d.ex)) {
       const ex = exById(exId); if (!ex) continue;
       const { rows, errors } = entryRows(ex, entry, date, time);
       errs.push(...errors);
-      if (rows.length) ops.push({ t: 'rows', id: exId, rows });
+      if (rows.length) { ops.push({ t: 'rows', id: exId, rows }); rowOps++; }
+      const so = setCountOp(ex, entry); if (so) ops.push(so);
     }
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
-    if (!ops.length && !confirm('Es wurden keine Werte geändert. Training trotzdem beenden?')) return;
+    if (!rowOps && !confirm('Es wurden keine Werte geändert. Training trotzdem beenden?')) return;
     const added = d.added.filter(x => t && !t.exercises.includes(x) && exById(x));
     if (added.length && confirm(`Neu hinzugefügte Übungen dauerhaft ins Training „${t.name}“ übernehmen?\n\n${added.map(x => '• ' + exById(x).name).join('\n')}`)) {
       t.exercises.push(...added); saveTrainings();
     }
     localStorage.removeItem(LS.draft);
     if (ops.length) commitOps(ops);
-    toast(ops.length ? 'Training gespeichert' : 'Training beendet');
+    toast(rowOps ? 'Training gespeichert' : 'Training beendet');
     ui.exportPrompt = !!localStorage.getItem(LS.dirty);
     go('#/');
   },
@@ -964,6 +978,7 @@ const ACTIONS = {
   // Sätze
   addSet() { cur.entry.sets.push(newSet()); persistEntry(); rerenderSets(); },
   delSet(el) { cur.entry.sets.splice(+el.dataset.i, 1); persistEntry(); rerenderSets(); },
+  delLastSet() { if (cur.entry.sets.length > 1) { cur.entry.sets.pop(); persistEntry(); rerenderSets(); } },
   same(el) {
     const s = cur.entry.sets[+el.dataset.i];
     s.ok = !s.ok; if (s.ok) { s.w = null; s.r = null; }
@@ -983,10 +998,11 @@ const ACTIONS = {
     const now = new Date();
     const { rows, errors } = entryRows(cur.ex, single.entry, iso(now), hhmm(now));
     if (errors.length) { alert('Bitte prüfen:\n\n' + errors.join('\n')); return; }
+    const so = setCountOp(cur.ex, single.entry);
     single = null;
-    if (!rows.length) { toast('Keine Änderungen – nichts gespeichert'); render(); return; }
-    pushOp({ t: 'rows', id: cur.ex.id, rows });
-    toast('Gespeichert');
+    const ops = [...(rows.length ? [{ t: 'rows', id: cur.ex.id, rows }] : []), ...(so ? [so] : [])];
+    if (ops.length) commitOps(ops);
+    toast(rows.length ? 'Gespeichert' : 'Keine Werte geändert – nichts eingetragen');
     render();
   },
 
