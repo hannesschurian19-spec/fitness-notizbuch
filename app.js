@@ -322,15 +322,15 @@ function lastMax(exId) {
 // =====================================================================
 function normalizeTrainings(list) {
   return (Array.isArray(list) ? list : []).map(t => ({
-    id: String(t.id), name: String(t.name || 'Training'),
-    exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [], lastOpened: t.lastOpened || {},
+    id: String(t.id), name: String(t.name || 'Training'), desc: String(t.desc || ''),
+    exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [],
   }));
 }
 function trainingsSheet() {
-  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen'],
-    ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(id => exById(id)?.name).filter(Boolean).join(', ')])];
+  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung'],
+    ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(id => exById(id)?.name).filter(Boolean).join(', '), t.desc || ''])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }];
+  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }];
   return ws;
 }
 // Muss synchron bis zum share()-Aufruf laufen, sonst blockiert iOS das Teilen-Menü
@@ -367,7 +367,7 @@ async function importExcel(file) {
   let trs = [];
   if (wb.Sheets[TR_SHEET]) {
     trs = XLSX.utils.sheet_to_json(wb.Sheets[TR_SHEET], { header: 1, raw: true, defval: null }).slice(1)
-      .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean) }));
+      .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean), desc: String(r[4] ?? '') }));
   }
   const entries = Object.values(m.entries).reduce((a, l) => a + l.length, 0);
   if (!confirm(`Daten aus „${file.name}“ laden?\n\n${m.exercises.length} Übungen, ${trs.length} Trainings, ${entries} Einträge.\n\nDie aktuellen Daten auf diesem Handy werden dadurch ersetzt.`)) return;
@@ -709,9 +709,23 @@ function viewHome() {
 // ---------- Training
 function sessionExIds(t, d) {
   const ids = [...t.exercises];
-  if (d && d.trainingId === t.id) d.added.forEach(x => { if (!ids.includes(x)) ids.push(x); });
-  return ids.filter(exById).map((id, i) => ({ id, i, lo: t.lastOpened[id] || 0 }))
-    .sort((a, b) => b.lo - a.lo || a.i - b.i).map(x => x.id);
+  const running = d && d.trainingId === t.id;
+  if (running) d.added.forEach(x => { if (!ids.includes(x)) ids.push(x); });
+  const list = ids.filter(exById);
+  // im laufenden Training gilt die dort sortierte Reihenfolge (inkl. neu hinzugefügter Übungen)
+  if (!running || !d.order) return list;
+  const pos = id => { const k = d.order.indexOf(id); return k < 0 ? 1e9 : k; };
+  return list.map((id, i) => ({ id, i })).sort((a, b) => pos(a.id) - pos(b.id) || a.i - b.i).map(x => x.id);
+}
+// Neue Reihenfolge nach dem Umsortieren speichern
+function saveOrder(trId, ids) {
+  const t = trById(trId);
+  if (!t) return;
+  const perm = ids.filter(x => t.exercises.includes(x));
+  t.exercises = [...perm, ...t.exercises.filter(x => !perm.includes(x))];
+  saveTrainings();
+  const d = draft();
+  if (d && d.trainingId === trId) { d.order = ids; saveDraft(d); }
 }
 function viewTraining(id) {
   const t = trById(id);
@@ -724,7 +738,8 @@ function viewTraining(id) {
     const ex = exById(exId);
     const done = running && entryChanged(ex, d.ex[exId]);
     const extra = running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '';
-    return exRow(ex, `#/tr/${id}/ex/${exId}`, `${extra}${done ? '<span class="check" title="bearbeitet">✓</span>' : ''}`);
+    return exRow(ex, `#/tr/${id}/ex/${exId}`, `${extra}${done ? '<span class="check" title="bearbeitet">✓</span>' : ''}`)
+      .replace('<a class="row"', `<a class="row" data-id="${exId}"`);
   }).join('') || '<p class="empty">Diesem Training sind noch keine Übungen zugeordnet.</p>';
   let actions;
   if (running) {
@@ -738,8 +753,10 @@ function viewTraining(id) {
   }
   return `${header(t.name, { back: '#/', right: running ? '' : `<a class="icon-btn edit" href="#/tr/${id}/edit" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
   <main>
+    ${t.desc ? `<p class="tr-desc">${esc(t.desc)}</p>` : ''}
     ${running ? `<p class="pill">Training läuft seit ${d.startTime}</p>` : ''}
-    <div class="list">${rows}</div>
+    <div class="list" data-sortable="${id}">${rows}</div>
+    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern.</p>' : ''}
     <div class="actions">${actions}</div>
   </main>`;
 }
@@ -775,13 +792,14 @@ function viewTrainingEdit(id) {
   if (id && !t) return notFound();
   if (form && form.key !== location.hash && form.parent?.key === location.hash) form = form.parent;
   if (!form || form.key !== location.hash) {
-    form = { key: location.hash, kind: 'tr', id, name: t?.name || '', exercises: [...(t?.exercises || [])] };
+    form = { key: location.hash, kind: 'tr', id, name: t?.name || '', desc: t?.desc || '', exercises: [...(t?.exercises || [])] };
     ui.trSearch = '';
   }
   const back = id ? `#/tr/${id}` : '#/';
   return `${header(id ? 'Training bearbeiten' : 'Neues Training', { back })}
   <main>
     <label class="field"><span>Name</span><input data-bind="f" data-k="name" value="${esc(form.name)}" placeholder="z. B. Push, Beine, Ganzkörper"></label>
+    <label class="field"><span>Beschreibung</span><textarea data-bind="f" data-k="desc" rows="3" maxlength="400" placeholder="z. B. Fokus Oberkörper, 90 s Pause zwischen den Sätzen">${esc(form.desc)}</textarea></label>
     <h2>Übungen in diesem Training</h2>
     <input class="search" type="search" placeholder="Übung suchen…" data-bind="trSearch" value="${esc(ui.trSearch)}">
     <div id="trexlist">${trExList()}</div>
@@ -1085,7 +1103,10 @@ const ACTIONS = {
     if (!rowOps && !confirm('Es wurden keine Werte geändert. Training trotzdem beenden?')) return;
     const added = d.added.filter(x => t && !t.exercises.includes(x) && exById(x));
     if (added.length && confirm(`Neu hinzugefügte Übungen dauerhaft ins Training „${t.name}“ übernehmen?\n\n${added.map(x => '• ' + exById(x).name).join('\n')}`)) {
-      t.exercises.push(...added); saveTrainings();
+      t.exercises.push(...added);
+      // an der Stelle einsortieren, an die sie im Training geschoben wurden
+      if (d.order) { const pos = id => { const k = d.order.indexOf(id); return k < 0 ? 1e9 : k; }; t.exercises.sort((a, b) => pos(a) - pos(b)); }
+      saveTrainings();
     }
     localStorage.removeItem(LS.draft);
     if (ops.length) commitOps(ops);
@@ -1213,8 +1234,9 @@ const ACTIONS = {
     const name = form.name.trim();
     if (!name) return alert('Bitte einen Namen eingeben.');
     let id = form.id;
-    if (id) { const t = trById(id); t.name = name; t.exercises = [...form.exercises]; }
-    else { id = uid(); state.trainings.push({ id, name, exercises: [...form.exercises], lastOpened: {} }); }
+    const desc = (form.desc || '').trim();
+    if (id) { const t = trById(id); t.name = name; t.desc = desc; t.exercises = [...form.exercises]; }
+    else { id = uid(); state.trainings.push({ id, name, desc, exercises: [...form.exercises] }); }
     saveTrainings();
     form = null;
     toast('Training gespeichert');
@@ -1274,13 +1296,66 @@ document.addEventListener('change', e => {
   if (e.target.dataset.bind === 'f' && e.target.type === 'radio') render();
 });
 
+// =====================================================================
+// Übungen im Training umsortieren: lange drücken, dann ziehen
+// =====================================================================
+const LONG_PRESS_MS = 350;
+let drag = null;        // { row, list, rows, startY, from, to, step, active, timer }
+let blockClick = false; // Klick nach dem Ziehen nicht als „Öffnen“ werten
+function dragStart(target, y) {
+  const row = target.closest('[data-sortable] > .row');
+  if (!row || drag) return;
+  drag = { row, list: row.parentElement, startY: y, active: false };
+  drag.timer = setTimeout(() => {
+    const d = drag; if (!d) return;
+    d.active = true;
+    d.rows = [...d.list.querySelectorAll(':scope > .row')];
+    d.from = d.to = d.rows.indexOf(row);
+    d.step = d.rows.length > 1 ? d.rows[1].getBoundingClientRect().top - d.rows[0].getBoundingClientRect().top : row.offsetHeight + 8;
+    row.classList.add('dragging'); d.list.classList.add('sorting');
+    if (navigator.vibrate) navigator.vibrate(15);
+  }, LONG_PRESS_MS);
+}
+function dragMove(e, y) {
+  const d = drag; if (!d) return;
+  if (!d.active) { if (Math.abs(y - d.startY) > 8) dragStop(); return; } // Scrollen statt Ziehen
+  e.preventDefault();
+  const dy = y - d.startY;
+  d.row.style.transform = `translateY(${dy}px)`;
+  d.to = Math.max(0, Math.min(d.rows.length - 1, d.from + Math.round(dy / d.step)));
+  d.rows.forEach((r, i) => {
+    if (r === d.row) return;
+    const s = d.from < d.to && i > d.from && i <= d.to ? -d.step : d.from > d.to && i < d.from && i >= d.to ? d.step : 0;
+    r.style.transform = s ? `translateY(${s}px)` : '';
+  });
+}
+function dragStop(e) {
+  const d = drag; if (!d) return;
+  clearTimeout(d.timer); drag = null;
+  if (!d.active) return;
+  if (e && e.cancelable) e.preventDefault();
+  blockClick = true; setTimeout(() => { blockClick = false; }, 400);
+  d.rows.forEach(r => { r.style.transform = ''; });
+  d.row.classList.remove('dragging'); d.list.classList.remove('sorting');
+  if (d.to === d.from) return;
+  const ids = d.rows.map(r => r.dataset.id);
+  ids.splice(d.to, 0, ids.splice(d.from, 1)[0]);
+  saveOrder(d.list.dataset.sortable, ids);
+  render();
+}
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) dragStart(e.target, e.touches[0].clientY); else dragStop(); }, { passive: true });
+document.addEventListener('touchmove', e => dragMove(e, e.touches[0].clientY), { passive: false });
+document.addEventListener('touchend', dragStop, { passive: false });
+document.addEventListener('touchcancel', () => dragStop());
+document.addEventListener('mousedown', e => { if (e.button === 0) dragStart(e.target, e.clientY); });
+document.addEventListener('mousemove', e => dragMove(e, e.clientY));
+document.addEventListener('mouseup', dragStop);
+document.addEventListener('click', e => { if (blockClick) { e.preventDefault(); e.stopPropagation(); blockClick = false; } }, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest('[data-sortable] > .row')) e.preventDefault(); });
+document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-sortable]')) e.preventDefault(); });
+
 window.addEventListener('hashchange', () => {
   const { parts: p } = route();
-  // „zuletzt geöffnet“ für die Sortierung im Training merken
-  if (p[0] === 'tr' && p[2] === 'ex') {
-    const t = trById(p[1]);
-    if (t) { t.lastOpened[p[3]] = Date.now(); saveJSON(LS.trainings, state.trainings); }
-  }
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
   ui.picker = false;
   if (viewer) { viewer = null; renderViewer(); }

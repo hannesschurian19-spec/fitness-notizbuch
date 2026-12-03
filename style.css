@@ -66,6 +66,15 @@ h3 { margin: 0; font-size: 15px; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
   color: inherit; text-decoration: none; cursor: pointer;
 }
+/* Training: Beschreibung & Umsortieren */
+.tr-desc { margin: 2px 0 14px; color: var(--muted); white-space: pre-line; }
+[data-sortable] > .row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+[data-sortable].sorting > .row { transition: transform .15s ease; }
+[data-sortable].sorting > .row.dragging {
+  transition: none; position: relative; z-index: 3; border-color: var(--accent);
+  box-shadow: 0 8px 24px rgba(0,0,0,.25); background: var(--surface);
+}
+.sort-hint { font-size: 13px; margin: 0 0 6px; }
 .row-name { flex: 1; min-width: 0; font-weight: 500; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chev { color: var(--muted); font-size: 22px; }
 .check { color: var(--ok); font-weight: 700; font-size: 20px; }
@@ -102,6 +111,10 @@ h3 { margin: 0; font-size: 15px; }
 
 /* Formulare */
 input, select { font: inherit; font-size: 16px; color: var(--text); }
+.field textarea {
+  width: 100%; padding: 10px 12px; margin-bottom: 10px; font: inherit; color: var(--text); resize: vertical;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
 .search, .field input:not([type=radio]):not([type=checkbox]), .two input {
   width: 100%; min-height: 46px; padding: 10px 12px; margin-bottom: 10px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
