@@ -436,6 +436,136 @@ function compressImage(file, max = 1280, q = 0.8) {
 }
 
 // =====================================================================
+// Galerie: beliebig viele Fotos & Videos je Übung (nur auf dem Gerät, IndexedDB)
+//   'gal:<ÜbungsID>' = [{ n, kind: 'image'|'video', t }], Datei unter 'photo:<n>'
+// =====================================================================
+const galCache = new Map();
+function galList(exId) {
+  if (!galCache.has(exId)) {
+    galCache.set(exId, (async () => {
+      let list = (await idb.get('gal:' + exId)) || [];
+      const ex = exById(exId);
+      // altes Einzelfoto in die Galerie übernehmen
+      if (ex?.photo && !list.some(m => m.n === ex.photo)) {
+        list = [{ n: ex.photo, kind: 'image', t: Date.now() }, ...list];
+        await idb.set('gal:' + exId, list);
+      }
+      return list;
+    })());
+  }
+  return galCache.get(exId);
+}
+async function galSave(exId, list) { galCache.set(exId, Promise.resolve(list)); await idb.set('gal:' + exId, list); }
+function forgetMedia(n) {
+  const p = photoURLs.get(n);
+  if (p) p.then(u => u && URL.revokeObjectURL(u));
+  photoURLs.delete(n);
+  idb.del('photo:' + n);
+}
+async function discardGallery(exId) {
+  const list = await galList(exId);
+  list.forEach(m => forgetMedia(m.n));
+  galCache.delete(exId);
+  await idb.del('gal:' + exId);
+}
+const editsEx = exId => form && form.kind === 'ex' && (form.id || form.newId) === exId;
+const curTitle = exId => editsEx(exId) ? form.photo : (exById(exId)?.photo || '');
+function setTitle(exId, n) {
+  if (editsEx(exId)) form.photo = n;
+  const ex = exById(exId);
+  if (ex && ex.photo !== n) pushOp({ t: 'updEx', id: exId, patch: { photo: n } });
+}
+const isVideoFile = f => /^video\//.test(f.type) || /\.(mov|mp4|m4v|webm|3gp)$/i.test(f.name || '');
+async function addMedia(exId, files) {
+  const list = [...await galList(exId)];
+  let firstImg = null, failed = 0;
+  for (const file of files) {
+    const vid = isVideoFile(file);
+    try {
+      const blob = vid ? file : await compressImage(file, 1600, 0.82);
+      const ext = vid ? ((file.name || '').split('.').pop() || 'mp4').toLowerCase() : 'jpg';
+      const n = `${exId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+      await idb.set('photo:' + n, blob);
+      list.push({ n, kind: vid ? 'video' : 'image', t: Date.now() });
+      if (!vid && !firstImg) firstImg = n;
+    } catch (e) { failed++; }
+  }
+  await galSave(exId, list);
+  if (firstImg && !curTitle(exId)) setTitle(exId, firstImg);
+  if (failed) alert(`${failed} Datei(en) konnten nicht gespeichert werden.`);
+  return list.length;
+}
+
+function galSection(exId) {
+  afterRender.push(() => fillGallery(exId));
+  return `<section class="gallery card-flat">
+    <div class="gal-head"><h3>Fotos &amp; Videos</h3><span class="muted" id="galcount"></span></div>
+    <div class="gal-grid" id="gal" data-ex="${exId}"></div>
+    <p class="hint gal-hint">Tippe ein Foto an, um es als Übungsbild zu wählen.</p>
+    <div class="photo-btns">
+      <label class="btn">📷 Aufnehmen<input type="file" accept="image/*,video/*" capture="environment" data-bind="media" data-ex="${exId}" hidden></label>
+      <label class="btn">⬆️ Hochladen<input type="file" accept="image/*,video/*" multiple data-bind="media" data-ex="${exId}" hidden></label>
+    </div>
+  </section>`;
+}
+async function fillGallery(exId) {
+  const el = $('#gal');
+  if (!el || el.dataset.ex !== exId) return;
+  const list = await galList(exId);
+  const title = curTitle(exId);
+  el.innerHTML = list.length ? list.map((m, i) => `<button class="gal-item ${m.n === title ? 'is-title' : ''}" data-act="openMedia" data-ex="${exId}" data-i="${i}" aria-label="${m.kind === 'video' ? 'Video' : 'Foto'} ${i + 1} öffnen">
+      ${m.kind === 'video' ? `<video data-vid="${esc(m.n)}" muted playsinline preload="metadata"></video><span class="gal-play">▶</span>` : `<span class="gal-img" data-photo="${esc(m.n)}"></span>`}
+      ${m.n === title ? '<span class="gal-star" title="Übungsbild">★</span>' : ''}
+    </button>`).join('') : '<p class="muted gal-empty">Noch keine Fotos oder Videos.</p>';
+  const c = $('#galcount'); if (c) c.textContent = list.length ? String(list.length) : '';
+  const h = $('.gal-hint'); if (h) h.hidden = !list.some(m => m.kind === 'image');
+  loadPhotos(el);
+  $$('[data-vid]', el).forEach(v => getPhotoURL(v.dataset.vid).then(u => { if (u) v.src = u + '#t=0.1'; }));
+}
+
+// Vollbild-Ansicht (eigener Container, bleibt bei render() erhalten)
+let viewer = null; // { exId, i }
+async function renderViewer() {
+  let host = $('#viewer');
+  if (!viewer) { if (host) host.remove(); document.body.classList.remove('viewer-open'); return; }
+  const list = await galList(viewer.exId);
+  if (!list.length) { viewer = null; return renderViewer(); }
+  viewer.i = (viewer.i + list.length) % list.length;
+  const m = list[viewer.i];
+  const url = await getPhotoURL(m.n);
+  const isTitle = m.n === curTitle(viewer.exId);
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'viewer'; host.className = 'viewer';
+    host.setAttribute('role', 'dialog'); host.setAttribute('aria-label', 'Galerie');
+    document.body.appendChild(host);
+  }
+  document.body.classList.add('viewer-open');
+  host.innerHTML = `<div class="viewer-top"><span>${viewer.i + 1} / ${list.length}</span><button class="icon-btn" data-act="closeMedia" aria-label="Schließen">✕</button></div>
+    <div class="viewer-media">
+      ${!url ? '<p class="muted">Datei nicht gefunden.</p>' : m.kind === 'video' ? `<video src="${url}" controls playsinline></video>` : `<img src="${url}" alt="">`}
+      ${list.length > 1 ? '<button class="viewer-nav prev" data-act="navMedia" data-d="-1" aria-label="Vorheriges">‹</button><button class="viewer-nav next" data-act="navMedia" data-d="1" aria-label="Nächstes">›</button>' : ''}
+    </div>
+    <div class="viewer-bar">
+      ${m.kind === 'image' ? (isTitle ? '<span class="viewer-tag">★ Übungsbild</span>' : '<button class="btn primary" data-act="titleMedia">★ Als Übungsbild</button>') : ''}
+      <button class="btn danger-outline" data-act="delMedia">Löschen</button>
+    </div>`;
+}
+// Wischen im Vollbild
+let swipeX = null;
+document.addEventListener('touchstart', e => { swipeX = viewer && e.touches.length === 1 && !e.target.closest('video') ? e.touches[0].clientX : null; }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (swipeX == null || !viewer) return;
+  const dx = e.changedTouches[0].clientX - swipeX; swipeX = null;
+  if (Math.abs(dx) > 50) { viewer.i += dx < 0 ? 1 : -1; renderViewer(); }
+});
+document.addEventListener('keydown', e => {
+  if (!viewer) return;
+  if (e.key === 'Escape') { viewer = null; renderViewer(); }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { viewer.i += e.key === 'ArrowRight' ? 1 : -1; renderViewer(); }
+});
+
+// =====================================================================
 // Eingabe-Logik einer Übung
 // =====================================================================
 const newSet = () => ({ w: null, r: null, ok: false });
@@ -506,7 +636,11 @@ function render() {
   else if (p[0] === 'ex' && p[2] === 'edit') html = viewExerciseEdit(p[1], q);
   else if (p[0] === 'ex' && p[1]) html = viewExercise(p[1], null);
   else html = viewHome();
-  if (!/^(tr|ex)$/.test(p[0]) || !/edit|new/.test(p.join('/'))) form = null;
+  if (!/^(tr|ex)$/.test(p[0]) || !/edit|new/.test(p.join('/'))) {
+    // neue Übung nicht gespeichert: deren Fotos/Videos wieder verwerfen
+    if (form && form.kind === 'ex' && !form.id && form.newId && !exById(form.newId)) discardGallery(form.newId);
+    form = null;
+  }
   app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
@@ -670,15 +804,13 @@ function viewExerciseEdit(id, q) {
     form = {
       parent,
       key: location.hash, kind: 'ex', id, name: ex?.name || '', type: ex?.type || 'weight',
-      rmin: ex?.rmin ?? 0, rmax: ex?.rmax ?? 20, photo: ex?.photo || '', blob: null, preview: null, removePhoto: false,
+      rmin: ex?.rmin ?? 0, rmax: ex?.rmax ?? 20, photo: ex?.photo || '', newId: id ? null : uid(),
       trainings: ex ? state.trainings.filter(t => t.exercises.includes(id)).map(t => t.id) : (trPre ? [trPre] : []),
       session: q.has('session'), back: q.get('back') || '',
     };
   }
   const f = form;
   const back = f.back || (f.session ? `#/tr/${draft()?.trainingId}` : id ? `#/ex/${id}` : '#/');
-  const photoStyle = f.preview ? `style="background-image:url('${f.preview}')"` : '';
-  const showPhoto = f.preview || (f.photo && !f.removePhoto);
   return `${header(id ? 'Übung bearbeiten' : 'Neue Übung', { back })}
   <main class="form">
     <label class="field"><span>Name</span><input data-bind="f" data-k="name" value="${esc(f.name)}" placeholder="z. B. Bankdrücken"></label>
@@ -689,16 +821,10 @@ function viewExerciseEdit(id, q) {
         <label><input type="radio" name="type" value="bw" data-bind="f" data-k="type" ${f.type === 'bw' ? 'checked' : ''}><span>Körpergewicht</span></label>
       </div>`}
     </div>
-    <div class="field"><span>Foto</span>
-      <div class="photo-edit">
-        <div class="photo-lg ${showPhoto ? '' : 'empty'}" ${!f.preview && showPhoto ? `data-photo="${esc(f.photo)}"` : ''} ${photoStyle}>${showPhoto ? '' : 'Kein Foto'}</div>
-        <div class="photo-btns">
-          <label class="btn">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" data-bind="photo" hidden></label>
-          <label class="btn">🖼️ Bild wählen<input type="file" accept="image/*" data-bind="photo" hidden></label>
-          ${showPhoto ? '<button class="btn danger-outline" data-act="removePhoto">Foto entfernen</button>' : ''}
-        </div>
-      </div>
+    <div class="field"><span>Übungsbild</span>
+      <div class="photo-lg ${f.photo ? '' : 'empty'}" ${f.photo ? `data-photo="${esc(f.photo)}" data-act="openTitle" data-ex="${id || f.newId}"` : ''}>${f.photo ? '' : 'Kein Übungsbild – unten Fotos hinzufügen'}</div>
     </div>
+    ${galSection(id || f.newId)}
     <div class="field"><span>Bereich Wiederholungen (Schieberegler)</span>
       <div class="two"><label>von <input type="number" inputmode="numeric" min="0" data-bind="f" data-k="rmin" value="${esc(f.rmin)}"></label>
       <label>bis <input type="number" inputmode="numeric" min="1" data-bind="f" data-k="rmax" value="${esc(f.rmax)}"></label></div>
@@ -764,7 +890,7 @@ function viewExercise(exId, trId) {
   afterRender.push(drawCharts);
   return `${header(ex.name, { back, right: `<a class="icon-btn edit" href="${editHref}" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
-    ${ex.photo ? `<div class="photo-lg" data-photo="${esc(ex.photo)}"></div>` : ''}
+    ${ex.photo ? `<div class="photo-lg tappable" data-photo="${esc(ex.photo)}" data-act="openTitle" data-ex="${exId}" aria-label="Galerie öffnen"></div>` : ''}
     ${mode === 'training' ? `<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>` : ''}
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
     ${ex.type === 'weight' ? `<div class="max-row card-flat">
@@ -790,6 +916,7 @@ function viewExercise(exId, trId) {
       <div class="chart" id="chart1"></div>
       <div class="chart" id="chart2"></div>
     </section>
+    ${galSection(exId)}
   </main>`;
 }
 
@@ -1014,14 +1141,8 @@ const ACTIONS = {
     if (state.model.exercises.some(e => e.id !== f.id && e.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits eine Übung mit diesem Namen.');
     const rmin = parseInt(f.rmin, 10), rmax = parseInt(f.rmax, 10);
     if (!(rmin >= 0) || !(rmax > rmin)) return alert('Bitte einen gültigen Bereich für die Wiederholungen angeben („bis“ muss größer als „von“ sein).');
-    const id = f.id || uid();
-    let photo = f.photo;
-    if (f.blob) {
-      const n = `${id}_${Date.now()}.jpg`;
-      await idb.set('photo:' + n, f.blob);
-      if (f.photo) idb.del('photo:' + f.photo);
-      photo = n;
-    } else if (f.removePhoto && f.photo) { idb.del('photo:' + f.photo); photo = ''; }
+    const id = f.id || f.newId;
+    const photo = f.photo || '';
     if (f.id) pushOp({ t: 'updEx', id, patch: { name, photo, rmin, rmax } });
     else pushOp({ t: 'addEx', ex: { id, name, type: f.type, photo, created: iso(new Date()), rmin, rmax } });
     let changed = false;
@@ -1044,9 +1165,10 @@ const ACTIONS = {
   },
   delEx() {
     const ex = exById(form.id);
-    if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen und das Foto werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return;
+    if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen sowie alle Fotos und Videos werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return;
+    discardGallery(ex.id);
+    if (ex.photo) forgetMedia(ex.photo);
     pushOp({ t: 'delEx', id: ex.id });
-    if (ex.photo) idb.del('photo:' + ex.photo);
     let changed = false;
     for (const t of state.trainings) if (t.exercises.includes(ex.id)) { t.exercises = t.exercises.filter(x => x !== ex.id); changed = true; }
     if (changed) saveTrainings();
@@ -1056,7 +1178,35 @@ const ACTIONS = {
     toast('Übung gelöscht');
     go('#/');
   },
-  removePhoto() { form.blob = null; form.preview = null; form.removePhoto = true; render(); },
+
+  // Galerie
+  openMedia(el) { viewer = { exId: el.dataset.ex, i: +el.dataset.i }; renderViewer(); },
+  async openTitle(el) {
+    const exId = el.dataset.ex;
+    const list = await galList(exId);
+    viewer = { exId, i: Math.max(0, list.findIndex(m => m.n === curTitle(exId))) };
+    renderViewer();
+  },
+  closeMedia() { viewer = null; renderViewer(); },
+  navMedia(el) { viewer.i += +el.dataset.d; renderViewer(); },
+  async titleMedia() {
+    const list = await galList(viewer.exId);
+    setTitle(viewer.exId, list[viewer.i].n);
+    toast('Als Übungsbild gesetzt');
+    render(); renderViewer();
+  },
+  async delMedia() {
+    const { exId } = viewer;
+    const list = await galList(exId);
+    const m = list[viewer.i];
+    if (!confirm(`${m.kind === 'video' ? 'Dieses Video' : 'Dieses Foto'} löschen?`)) return;
+    const rest = list.filter(x => x !== m);
+    await galSave(exId, rest);
+    forgetMedia(m.n);
+    if (m.n === curTitle(exId)) setTitle(exId, rest.find(x => x.kind === 'image')?.n || '');
+    if (!rest.length) viewer = null;
+    render(); renderViewer();
+  },
 
   // Training speichern / löschen
   saveTr() {
@@ -1095,16 +1245,14 @@ const BIND = {
   ftr(el) { form.trainings = el.checked ? [...new Set([...form.trainings, el.value])] : form.trainings.filter(x => x !== el.value); },
   tex(el) { form.exercises = el.checked ? [...new Set([...form.exercises, el.value])] : form.exercises.filter(x => x !== el.value); },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (f) importExcel(f); },
-  async photo(el) {
-    const file = el.files && el.files[0];
-    if (!file) return;
-    try {
-      const blob = await compressImage(file);
-      form.blob = blob; form.removePhoto = false;
-      if (form.preview) URL.revokeObjectURL(form.preview);
-      form.preview = URL.createObjectURL(blob);
-      render();
-    } catch (e) { alert(e.message); }
+  async media(el) {
+    const files = [...(el.files || [])];
+    el.value = '';
+    if (!files.length) return;
+    toast(files.length > 1 ? `${files.length} Dateien werden gespeichert …` : 'Wird gespeichert …');
+    await addMedia(el.dataset.ex, files);
+    toast(files.length > 1 ? `${files.length} Dateien hinzugefügt` : 'Hinzugefügt');
+    render();
   },
   w(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.w = el.value; s.ok = false; persistEntry(); updateSetUI(i); },
   r(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.r = +el.value; s.ok = false; persistEntry(); updateSetUI(i); },
@@ -1135,6 +1283,7 @@ window.addEventListener('hashchange', () => {
   }
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
   ui.picker = false;
+  if (viewer) { viewer = null; renderViewer(); }
   window.scrollTo(0, 0);
   render();
 });
