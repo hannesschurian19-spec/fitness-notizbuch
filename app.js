@@ -1,28 +1,24 @@
 'use strict';
 /* Hannes Pumper Notizbuch – Fitness-Tracker
-   Daten: OneDrive/<folder>/Fitness.xlsx (ein Blatt pro Übung), trainings.json, Fotos/ */
+   Daten liegen im App-Speicher des Handys (Excel-Arbeitsmappe als base64, Fotos in IndexedDB).
+   „In OneDrive speichern“ exportiert Fitness.xlsx über das Teilen-Menü, „Aus OneDrive laden“ stellt sie wieder her. */
 
 // =====================================================================
-// Konfiguration & Konstanten
+// Konstanten
 // =====================================================================
-const CFG = window.APP_CONFIG || {};
-const FOLDER = CFG.folder || 'Fitness';
-const XLSX_NAME = 'Fitness.xlsx';
-const TRAININGS_NAME = 'trainings.json';
-const PHOTO_DIR = 'Fotos';
-const DEMO = !CFG.clientId || new URLSearchParams(location.search).has('demo');
+const FILE_NAME = 'Fitness.xlsx';
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const LS = {
-  wb: 'fn_wb',             // zuletzt geladene Excel (base64)
+  wb: 'fn_wb',               // Arbeitsmappe (base64)
   trainings: 'fn_trainings',
-  trDirty: 'fn_tr_dirty',  // Trainings lokal geändert, noch nicht hochgeladen
-  ops: 'fn_ops',           // ausstehende Excel-Änderungen
-  photoQ: 'fn_photoq',     // ausstehende Foto-Uploads/-Löschungen
-  draft: 'fn_draft',       // laufendes Training
-  tokens: 'fn_tokens',
+  draft: 'fn_draft',         // laufendes Training
+  dirty: 'fn_dirty',         // Änderungen seit dem letzten Export
+  lastExport: 'fn_last_export',
 };
 
 const OV = 'Übungen';
+const TR_SHEET = 'Trainings';
 const OV_HEAD = ['ID', 'Name', 'Typ', 'Blatt', 'Foto', 'Erstellt', 'Wdh von', 'Wdh bis'];
 const EX_HEAD = ['Datum', 'Uhrzeit', 'Satz', 'Gewicht', 'Wiederholungen'];
 const DATE_FMT = 'dd.mm.yyyy';
@@ -111,125 +107,6 @@ const idb = (() => {
 })();
 
 // =====================================================================
-// Anmeldung bei Microsoft (OAuth 2.0 Authorization Code + PKCE)
-// =====================================================================
-class AuthError extends Error { constructor() { super('Anmeldung erforderlich'); } }
-const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
-const SCOPES = 'openid offline_access Files.ReadWrite';
-const redirectUri = () => location.origin + location.pathname;
-const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-async function login(silent = false) {
-  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
-  const st = uid();
-  sessionStorage.setItem('fn_pkce', JSON.stringify({ verifier, state: st, silent, hash: location.hash }));
-  const p = new URLSearchParams({
-    client_id: CFG.clientId, response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES,
-    code_challenge: challenge, code_challenge_method: 'S256', state: st, response_mode: 'query',
-  });
-  if (silent) p.set('prompt', 'none');
-  location.assign(`${AUTH}/authorize?${p}`);
-}
-
-async function handleRedirect() {
-  const q = new URLSearchParams(location.search);
-  if (!q.has('code') && !q.has('error')) return;
-  const saved = JSON.parse(sessionStorage.getItem('fn_pkce') || 'null');
-  sessionStorage.removeItem('fn_pkce');
-  history.replaceState(null, '', redirectUri() + (saved?.hash || ''));
-  if (q.has('error')) {
-    if (!saved?.silent) toast('Anmeldung fehlgeschlagen: ' + (q.get('error_description') || q.get('error')));
-    return;
-  }
-  if (!saved || saved.state !== q.get('state')) { toast('Anmeldung ungültig, bitte erneut versuchen'); return; }
-  await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: saved.verifier, redirect_uri: redirectUri() });
-  sessionStorage.removeItem('fn_silent_tried');
-}
-
-async function tokenRequest(params) {
-  const r = await fetch(`${AUTH}/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: CFG.clientId, scope: SCOPES, ...params }),
-  });
-  const j = await r.json();
-  if (!r.ok) { const e = new Error(j.error_description || j.error || 'Token-Fehler'); e.auth = true; throw e; }
-  const t = { access: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
-  saveJSON(LS.tokens, t);
-  return t;
-}
-
-async function getToken() {
-  let t = loadJSON(LS.tokens, null);
-  if (t && t.exp > Date.now()) return t.access;
-  if (t?.refresh) {
-    try { t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh }); return t.access; }
-    catch (e) { if (!e.auth) throw e; localStorage.removeItem(LS.tokens); }
-  }
-  throw new AuthError();
-}
-
-// =====================================================================
-// Speicher: OneDrive (Microsoft Graph) oder lokaler Testmodus
-// =====================================================================
-const GRAPH = 'https://graph.microsoft.com/v1.0/me/drive/root:/';
-const encPath = p => p.split('/').map(encodeURIComponent).join('/');
-
-async function gfetch(path, opts = {}, suffix = ':/content') {
-  const tok = await getToken();
-  const r = await fetch(GRAPH + encPath(`${FOLDER}/${path}`) + suffix, {
-    ...opts, headers: { ...(opts.headers || {}), Authorization: `Bearer ${tok}` },
-  });
-  if (r.status === 401) { localStorage.removeItem(LS.tokens); throw new AuthError(); }
-  return r;
-}
-async function gGet(path) {
-  const r = await gfetch(path, {}, '');
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`OneDrive-Fehler ${r.status}`);
-  const meta = await r.json();
-  const d = await fetch(meta['@microsoft.graph.downloadUrl']);
-  if (!d.ok) throw new Error(`Download-Fehler ${d.status}`);
-  return { etag: meta.eTag, data: await d.arrayBuffer() };
-}
-async function gPut(path, body, type, etag) {
-  const h = { 'Content-Type': type };
-  if (etag) h['If-Match'] = etag;
-  const r = await gfetch(path, { method: 'PUT', headers: h, body });
-  if (r.status === 412) { const e = new Error('Konflikt'); e.conflict = true; throw e; }
-  if (!r.ok) throw new Error(`Upload-Fehler ${r.status}`);
-  return r.json();
-}
-async function gDel(path) {
-  const r = await gfetch(path, { method: 'DELETE' }, '');
-  if (!r.ok && r.status !== 404) throw new Error(`Lösch-Fehler ${r.status}`);
-}
-
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const Backend = DEMO ? {
-  async getXlsx() { const b = localStorage.getItem('fn_demo_xlsx'); return b ? { etag: null, wb: XLSX.read(b, { type: 'base64' }) } : null; },
-  async putXlsx(ab) { localStorage.setItem('fn_demo_xlsx', abToB64(ab)); },
-  async getTrainings() { return loadJSON('fn_demo_tr', null); },
-  async putTrainings(o) { saveJSON('fn_demo_tr', o); },
-  async putPhoto() {}, async getPhoto() { return null; }, async deletePhoto() {},
-} : {
-  async getXlsx() { const f = await gGet(XLSX_NAME); return f ? { etag: f.etag, wb: XLSX.read(f.data, { type: 'array' }) } : null; },
-  async putXlsx(ab, etag) { await gPut(XLSX_NAME, ab, XLSX_TYPE, etag); },
-  async getTrainings() { const f = await gGet(TRAININGS_NAME); return f ? JSON.parse(new TextDecoder().decode(f.data)) : null; },
-  async putTrainings(o) { await gPut(TRAININGS_NAME, JSON.stringify(o, null, 2), 'application/json'); },
-  async putPhoto(n, blob) { await gPut(`${PHOTO_DIR}/${n}`, blob, 'image/jpeg'); },
-  async getPhoto(n) { const f = await gGet(`${PHOTO_DIR}/${n}`); return f ? new Blob([f.data], { type: 'image/jpeg' }) : null; },
-  async deletePhoto(n) { await gDel(`${PHOTO_DIR}/${n}`); },
-};
-
-function abToB64(ab) {
-  const b = new Uint8Array(ab); let s = '';
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-// =====================================================================
 // Excel-Modell
 // =====================================================================
 function newWorkbook() {
@@ -301,7 +178,7 @@ function sanitizeSheet(n) {
 function uniqueSheet(name, names, own) {
   const base = sanitizeSheet(name);
   const taken = new Set(names.filter(n => n !== own).map(n => n.toLowerCase()));
-  taken.add(OV.toLowerCase());
+  taken.add(OV.toLowerCase()); taken.add(TR_SHEET.toLowerCase());
   let s = base, i = 2;
   while (taken.has(s.toLowerCase())) { const suf = ` ${i++}`; s = base.slice(0, 31 - suf.length) + suf; }
   return s;
@@ -375,9 +252,8 @@ const state = {
   base: null,          // Modell aus der zuletzt geladenen Excel
   model: { exercises: [], entries: {}, names: [] },
   trainings: [],
-  sync: 'idle', syncMsg: '',
 };
-const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, range: 'all' };
+const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all' };
 let form = null;     // Formularzustand (Übung/Training bearbeiten)
 let single = null;   // „Einzelne Übung erfassen“ (nur im Speicher)
 let cur = null;      // aktuell geöffnete Übung
@@ -387,28 +263,22 @@ function loadBase() {
   const wb = b64 ? XLSX.read(b64, { type: 'base64' }) : newWorkbook();
   state.base = parseWorkbook(wb);
 }
-function rebuildModel() {
-  const m = structuredClone(state.base);
-  for (const op of loadJSON(LS.ops, [])) applyOp(m, op, null);
-  state.model = m;
+function rebuildModel() { state.model = structuredClone(state.base); }
+// Änderungen sofort in die gespeicherte Arbeitsmappe schreiben
+function commitOps(ops) {
+  const b64 = localStorage.getItem(LS.wb);
+  const wb = b64 ? XLSX.read(b64, { type: 'base64' }) : newWorkbook();
+  const m = parseWorkbook(wb);
+  const t = { ov: !b64, sheets: new Set(), removed: new Set() };
+  ops.forEach(op => applyOp(m, op, t));
+  commitToWorkbook(wb, m, t);
+  try { localStorage.setItem(LS.wb, XLSX.write(wb, { type: 'base64', bookType: 'xlsx' })); }
+  catch (e) { alert('Speichern fehlgeschlagen (Speicher voll?): ' + e.message); return; }
+  loadBase(); rebuildModel(); markDirty();
 }
-function pushOp(op) {
-  const ops = loadJSON(LS.ops, []);
-  ops.push(op);
-  saveJSON(LS.ops, ops);
-  rebuildModel();
-  scheduleSync();
-}
-function queuePhoto(a, n) {
-  const q = loadJSON(LS.photoQ, []);
-  q.push({ a, n });
-  saveJSON(LS.photoQ, q);
-}
-function saveTrainings() {
-  saveJSON(LS.trainings, state.trainings);
-  localStorage.setItem(LS.trDirty, String(Date.now()));
-  scheduleSync();
-}
+const pushOp = op => commitOps([op]);
+function saveTrainings() { saveJSON(LS.trainings, state.trainings); markDirty(); }
+function markDirty() { localStorage.setItem(LS.dirty, '1'); updateSaveBadge(); }
 const draft = () => loadJSON(LS.draft, null);
 const saveDraft = d => saveJSON(LS.draft, d);
 
@@ -448,107 +318,85 @@ function lastMax(exId) {
 }
 
 // =====================================================================
-// Synchronisation
+// Speichern in OneDrive (Export) und Laden (Import) über das Teilen-Menü
 // =====================================================================
-let syncing = false, syncAgain = false, syncTimer = null, lastSync = 0;
-function scheduleSync() { clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), 1500); updateSyncBadge(); }
-function pendingCount() {
-  return loadJSON(LS.ops, []).length + loadJSON(LS.photoQ, []).length + (localStorage.getItem(LS.trDirty) ? 1 : 0);
-}
-
-async function flushPhotos() {
-  const q = loadJSON(LS.photoQ, []);
-  while (q.length) {
-    const it = q[0];
-    if (it.a === 'put') { const b = await idb.get('photo:' + it.n); if (b) await Backend.putPhoto(it.n, b); }
-    else { await Backend.deletePhoto(it.n); await idb.del('photo:' + it.n); }
-    q.shift();
-    saveJSON(LS.photoQ, q);
-  }
-}
-
-async function sync(opts = {}) {
-  if (!DEMO && !loadJSON(LS.tokens, null)) return;
-  if (syncing) { syncAgain = true; return; }
-  syncing = true; clearTimeout(syncTimer);
-  setSync('sync');
-  try {
-    await flushPhotos();
-    for (let attempt = 0; ; attempt++) {
-      const ops = loadJSON(LS.ops, []);
-      const srv = await Backend.getXlsx();
-      const wb = srv?.wb || newWorkbook();
-      if (ops.length || !srv) {
-        const m = parseWorkbook(wb);
-        const t = { ov: !srv, sheets: new Set(), removed: new Set() };
-        ops.forEach(op => applyOp(m, op, t));
-        commitToWorkbook(wb, m, t);
-        const ab = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-        try { await Backend.putXlsx(ab, srv?.etag); }
-        catch (e) { if (e.conflict && attempt < 3) continue; throw e; }
-        saveJSON(LS.ops, loadJSON(LS.ops, []).slice(ops.length));
-        localStorage.setItem(LS.wb, abToB64(ab));
-      } else {
-        localStorage.setItem(LS.wb, XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }));
-      }
-      break;
-    }
-    loadBase();
-    // Trainings
-    const dirty = localStorage.getItem(LS.trDirty);
-    if (dirty) {
-      await Backend.putTrainings({ version: 1, trainings: state.trainings });
-      if (localStorage.getItem(LS.trDirty) === dirty) localStorage.removeItem(LS.trDirty);
-    } else {
-      const o = await Backend.getTrainings();
-      if (o && !localStorage.getItem(LS.trDirty)) { state.trainings = normalizeTrainings(o.trainings); saveJSON(LS.trainings, state.trainings); }
-    }
-    rebuildModel();
-    lastSync = Date.now();
-    setSync('ok');
-  } catch (e) {
-    if (e instanceof AuthError) {
-      if (opts.allowSilent && !sessionStorage.getItem('fn_silent_tried')) {
-        sessionStorage.setItem('fn_silent_tried', '1');
-        syncing = false;
-        return login(true);
-      }
-      setSync('login');
-    } else if (!navigator.onLine || e instanceof TypeError) setSync('offline');
-    else { console.error(e); setSync('error', e.message); }
-  } finally {
-    syncing = false;
-    refreshView();
-    if (syncAgain) { syncAgain = false; scheduleSync(); }
-  }
-}
 function normalizeTrainings(list) {
   return (Array.isArray(list) ? list : []).map(t => ({
     id: String(t.id), name: String(t.name || 'Training'),
     exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [], lastOpened: t.lastOpened || {},
   }));
 }
-function setSync(s, msg = '') { state.sync = s; state.syncMsg = msg; updateSyncBadge(); }
-function syncBadge() {
-  const n = pendingCount();
-  let cls = state.sync, label;
-  if (DEMO) { label = 'Testmodus'; cls = 'demo'; }
-  else if (state.sync === 'sync') label = '↻ Speichert…';
-  else if (state.sync === 'offline') label = `Offline${n ? ` · ${n} ausstehend` : ''}`;
-  else if (state.sync === 'error') label = '⚠ Fehler';
-  else if (state.sync === 'login') label = '⚠ Anmelden';
-  else if (n) label = `${n} ausstehend`;
-  else label = '✓ Gespeichert';
-  return `<button class="sync s-${cls}" data-act="${state.sync === 'login' ? 'login' : 'sync'}" title="${esc(state.syncMsg || 'Jetzt synchronisieren')}">${label}</button>`;
+function trainingsSheet() {
+  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen'],
+    ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(id => exById(id)?.name).filter(Boolean).join(', ')])];
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }];
+  return ws;
 }
-function updateSyncBadge() { const b = $('.sync'); if (b) b.outerHTML = syncBadge(); }
-// Nach Sync neu zeichnen, ohne laufende Eingaben zu stören
-function refreshView() {
-  const a = document.activeElement;
-  if (a && a.closest('#app') && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) { updateSyncBadge(); return; }
-  if (form) { updateSyncBadge(); return; }
-  render();
+// Muss synchron bis zum share()-Aufruf laufen, sonst blockiert iOS das Teilen-Menü
+function exportExcel() {
+  const b64 = localStorage.getItem(LS.wb);
+  const wb = b64 ? XLSX.read(b64, { type: 'base64' }) : newWorkbook();
+  if (!wb.SheetNames.includes(TR_SHEET)) wb.SheetNames.splice(1, 0, TR_SHEET);
+  wb.Sheets[TR_SHEET] = trainingsSheet();
+  const ab = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+  const file = new File([ab], FILE_NAME, { type: XLSX_TYPE });
+  const done = () => {
+    localStorage.removeItem(LS.dirty);
+    localStorage.setItem(LS.lastExport, String(Date.now()));
+    ui.exportPrompt = false;
+    toast('Excel gespeichert');
+    render();
+  };
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
+    navigator.share({ files: [file] }).then(done).catch(e => { if (e.name !== 'AbortError') alert('Teilen fehlgeschlagen: ' + e.message); });
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = FILE_NAME;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    done();
+  }
 }
+async function importExcel(file) {
+  let wb;
+  try { wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }); }
+  catch { alert('Die Datei konnte nicht gelesen werden.'); return; }
+  if (!wb.Sheets[OV]) { alert(`Das ist keine gültige Fitness-Datei (Blatt „${OV}“ fehlt).`); return; }
+  const m = parseWorkbook(wb);
+  let trs = [];
+  if (wb.Sheets[TR_SHEET]) {
+    trs = XLSX.utils.sheet_to_json(wb.Sheets[TR_SHEET], { header: 1, raw: true, defval: null }).slice(1)
+      .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean) }));
+  }
+  const entries = Object.values(m.entries).reduce((a, l) => a + l.length, 0);
+  if (!confirm(`Daten aus „${file.name}“ laden?\n\n${m.exercises.length} Übungen, ${trs.length} Trainings, ${entries} Einträge.\n\nDie aktuellen Daten auf diesem Handy werden dadurch ersetzt.`)) return;
+  delete wb.Sheets[TR_SHEET];
+  wb.SheetNames = wb.SheetNames.filter(n => n !== TR_SHEET);
+  if (wb.Workbook?.Sheets) wb.Workbook.Sheets = wb.Workbook.Sheets.filter(s => s.name !== TR_SHEET);
+  localStorage.setItem(LS.wb, XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }));
+  state.trainings = normalizeTrainings(trs);
+  saveJSON(LS.trainings, state.trainings);
+  localStorage.removeItem(LS.draft);
+  localStorage.removeItem(LS.dirty);
+  single = null;
+  loadBase(); rebuildModel();
+  toast('Daten geladen');
+  if (location.hash && location.hash !== '#/') go('#/'); else render();
+}
+function lastExportText() {
+  const t = +localStorage.getItem(LS.lastExport);
+  if (!t) return 'Noch nie in OneDrive gespeichert.';
+  const days = Math.floor((Date.now() - t) / 864e5);
+  return `Zuletzt gespeichert: ${fmtDate(t)}, ${hhmm(new Date(t))} Uhr${days >= 1 ? ` (vor ${days} ${days === 1 ? 'Tag' : 'Tagen'})` : ''}`;
+}
+function saveBadge() {
+  const dirty = !!localStorage.getItem(LS.dirty);
+  return dirty
+    ? '<button class="sync s-warn" data-act="export" title="Änderungen noch nicht in OneDrive gespeichert">⚠ Nicht gesichert</button>'
+    : '<button class="sync s-ok" data-act="export" title="Alles in OneDrive gespeichert">✓ Gesichert</button>';
+}
+function updateSaveBadge() { const b = $('.sync'); if (b) b.outerHTML = saveBadge(); }
 
 // =====================================================================
 // Fotos
@@ -559,7 +407,6 @@ function getPhotoURL(n) {
   if (!photoURLs.has(n)) {
     photoURLs.set(n, (async () => {
       let b = await idb.get('photo:' + n);
-      if (!b && navigator.onLine) { try { b = await Backend.getPhoto(n); if (b) await idb.set('photo:' + n, b); } catch { /* später erneut */ } }
       if (!b) { photoURLs.delete(n); return null; }
       return URL.createObjectURL(b);
     })());
@@ -642,7 +489,6 @@ let afterRender = [];
 
 function render() {
   const app = $('#app');
-  if (!DEMO && !loadJSON(LS.tokens, null)) { app.innerHTML = viewLogin(); return; }
   const { parts: p, q } = route();
   afterRender = [];
   let html;
@@ -655,7 +501,7 @@ function render() {
   else if (p[0] === 'ex' && p[1]) html = viewExercise(p[1], null);
   else html = viewHome();
   if (!/^(tr|ex)$/.test(p[0]) || !/edit|new/.test(p.join('/'))) form = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
@@ -663,7 +509,7 @@ function render() {
 function header(title, { back, right = '' } = {}) {
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
-    <h1>${esc(title)}</h1>${right}${syncBadge()}
+    <h1>${esc(title)}</h1>${right}${saveBadge()}
   </header>`;
 }
 const thumb = ex => `<span class="thumb" ${ex.photo ? `data-photo="${esc(ex.photo)}"` : ''}><span>${esc((ex.name[0] || '?').toUpperCase())}</span></span>`;
@@ -671,14 +517,15 @@ const exRow = (ex, href, right = '') =>
   `<a class="row" href="${href}">${thumb(ex)}<span class="row-name">${esc(ex.name)}${ex.type === 'bw' ? '<small class="tag">Körpergewicht</small>' : ''}</span>${right}<span class="chev">›</span></a>`;
 const notFound = () => `${header('Nicht gefunden', { back: '#/' })}<main><p class="empty">Dieser Eintrag existiert nicht mehr.</p></main>`;
 
-// ---------- Anmeldung
-function viewLogin() {
-  return `<main class="login">
-    <div class="logo">🏋️</div>
-    <h1>Hannes Pumper Notizbuch</h1>
-    <p>Melde dich mit deinem Microsoft-Konto an. Deine Daten werden in deinem OneDrive im Ordner „${esc(FOLDER)}“ gespeichert.</p>
-    <button class="btn primary" data-act="login">Mit Microsoft anmelden</button>
-  </main>`;
+// ---------- Nach dem Training: in OneDrive speichern?
+function viewExportPrompt() {
+  return `<div class="backdrop" data-act="closeExport"></div>
+  <div class="sheet" role="dialog" aria-label="In OneDrive speichern">
+    <div class="sheet-head"><h3>In OneDrive speichern?</h3><button class="icon-btn" data-act="closeExport" aria-label="Schließen">✕</button></div>
+    <p class="muted">Im nächsten Fenster <b>„In Dateien sichern“</b> wählen, dann <b>OneDrive → Fitness</b> und die vorhandene Datei <b>ersetzen</b>.</p>
+    <button class="btn primary" data-act="export">In OneDrive speichern</button>
+    <button class="btn" data-act="closeExport">Später</button>
+  </div>`;
 }
 
 // ---------- Startseite
@@ -707,6 +554,14 @@ function viewHome() {
       <input class="search" type="search" placeholder="Übung suchen…" data-bind="homeSearch" value="${esc(ui.homeSearch)}">
       <div id="exlist">${homeExList()}</div>
       <a class="btn add" href="#/ex/new">+ Übung hinzufügen</a>
+    </section>
+    <section>
+      <h2>Daten</h2>
+      <div class="card-flat data-box">
+        <p class="muted">${lastExportText()}${localStorage.getItem(LS.dirty) ? '<br><b class="warn">Es gibt ungesicherte Änderungen.</b>' : ''}</p>
+        <button class="btn primary" data-act="export">In OneDrive speichern (Excel)</button>
+        <label class="btn">Aus OneDrive laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
+      </div>
     </section>
   </main>`;
 }
@@ -1058,8 +913,8 @@ function drawChart(el, c, from, to) {
 // Aktionen
 // =====================================================================
 const ACTIONS = {
-  login: () => login(false),
-  sync: () => sync(),
+  export: () => exportExcel(),
+  closeExport() { ui.exportPrompt = false; render(); },
 
   // Training
   start() {
@@ -1092,10 +947,10 @@ const ACTIONS = {
       t.exercises.push(...added); saveTrainings();
     }
     localStorage.removeItem(LS.draft);
-    ops.forEach(pushOp);
+    if (ops.length) commitOps(ops);
     toast(ops.length ? 'Training gespeichert' : 'Training beendet');
+    ui.exportPrompt = !!localStorage.getItem(LS.dirty);
     go('#/');
-    sync();
   },
   openPicker() { ui.picker = true; ui.pickSearch = ''; render(); },
   closePicker() { ui.picker = false; render(); },
@@ -1148,10 +1003,9 @@ const ACTIONS = {
     if (f.blob) {
       const n = `${id}_${Date.now()}.jpg`;
       await idb.set('photo:' + n, f.blob);
-      queuePhoto('put', n);
-      if (f.photo) queuePhoto('del', f.photo);
+      if (f.photo) idb.del('photo:' + f.photo);
       photo = n;
-    } else if (f.removePhoto && f.photo) { queuePhoto('del', f.photo); photo = ''; }
+    } else if (f.removePhoto && f.photo) { idb.del('photo:' + f.photo); photo = ''; }
     if (f.id) pushOp({ t: 'updEx', id, patch: { name, photo, rmin, rmax } });
     else pushOp({ t: 'addEx', ex: { id, name, type: f.type, photo, created: iso(new Date()), rmin, rmax } });
     let changed = false;
@@ -1176,7 +1030,7 @@ const ACTIONS = {
     const ex = exById(form.id);
     if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen und das Foto werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return;
     pushOp({ t: 'delEx', id: ex.id });
-    if (ex.photo) queuePhoto('del', ex.photo);
+    if (ex.photo) idb.del('photo:' + ex.photo);
     let changed = false;
     for (const t of state.trainings) if (t.exercises.includes(ex.id)) { t.exercises = t.exercises.filter(x => x !== ex.id); changed = true; }
     if (changed) saveTrainings();
@@ -1224,6 +1078,7 @@ const BIND = {
   f(el) { form[el.dataset.k] = el.value; },
   ftr(el) { form.trainings = el.checked ? [...new Set([...form.trainings, el.value])] : form.trainings.filter(x => x !== el.value); },
   tex(el) { form.exercises = el.checked ? [...new Set([...form.exercises, el.value])] : form.exercises.filter(x => x !== el.value); },
+  importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (f) importExcel(f); },
   async photo(el) {
     const file = el.files && el.files[0];
     if (!file) return;
@@ -1260,7 +1115,7 @@ window.addEventListener('hashchange', () => {
   // „zuletzt geöffnet“ für die Sortierung im Training merken
   if (p[0] === 'tr' && p[2] === 'ex') {
     const t = trById(p[1]);
-    if (t) { t.lastOpened[p[3]] = Date.now(); saveTrainings(); }
+    if (t) { t.lastOpened[p[3]] = Date.now(); saveJSON(LS.trainings, state.trainings); }
   }
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
   ui.picker = false;
@@ -1269,9 +1124,6 @@ window.addEventListener('hashchange', () => {
 });
 let resizeT;
 window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if ($('#chart1')) drawCharts(); }, 150); });
-window.addEventListener('online', () => sync());
-window.addEventListener('offline', () => setSync('offline'));
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - lastSync > 60e3) sync(); });
 
 // =====================================================================
 // Start
@@ -1284,9 +1136,9 @@ async function init() {
   state.trainings = normalizeTrainings(loadJSON(LS.trainings, []));
   loadBase();
   rebuildModel();
-  if (!DEMO) { try { await handleRedirect(); } catch (e) { toast('Anmeldung fehlgeschlagen: ' + e.message); } }
   render();
-  if (DEMO || loadJSON(LS.tokens, null)) sync({ allowSilent: true });
+  // Daten dauerhaft behalten (iOS/Browser sollen den Speicher nicht automatisch leeren)
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 init();

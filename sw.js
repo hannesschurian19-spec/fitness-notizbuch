@@ -1,6 +1,6 @@
 // Service Worker: App offline verfügbar machen
-const VERSION = 'fn-v1';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'fn-v2';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 
 self.addEventListener('install', e => {
@@ -23,7 +23,7 @@ self.addEventListener('fetch', e => {
     e.respondWith(caches.match(XLSX_CDN).then(r => r || fetch(e.request)));
     return;
   }
-  if (url.origin !== location.origin) return; // Login & OneDrive nie abfangen
+  if (url.origin !== location.origin) return;
   // Netzwerk zuerst (für Updates), sonst Cache
   e.respondWith(
     fetch(e.request).then(res => {
