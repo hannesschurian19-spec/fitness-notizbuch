@@ -235,6 +235,38 @@ input[type=range] { width: 100%; height: 32px; margin: 6px 0 0; accent-color: va
 input[type=range].ghost { accent-color: var(--ghost); }
 .range-scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .viewing .set { background: var(--surface); }
+.set-head .chip { flex: none; }
+/* Dropsätze */
+.drops { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.drop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.drop-lbl { flex: none; width: 62px; font-size: 13px; color: var(--muted); }
+.drop-row input { width: 72px; min-height: 38px; padding: 6px 8px; font-weight: 600; text-align: right; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.drop-row input:disabled { background: var(--surface-2); }
+.drop-row > .muted { flex: 1; font-size: 13px; }
+.drop-row output { min-width: 28px; text-align: center; font-size: 18px; font-weight: 700; }
+.drop-row output.ghost { color: var(--ghost); }
+.step.sm { width: 34px; height: 34px; font-size: 18px; flex: none; }
+.drop-row .icon-btn.small { width: 28px; }
+/* Satzschema / Pyramide */
+.scheme .seg-switch { margin: 6px 0 8px; }
+.scheme-head { font-size: 13px; }
+.pyr-step { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.pyr-step .muted { flex: 1; font-size: 14px; }
+.pyr-step b { min-width: 64px; text-align: center; }
+.scheme small { display: block; font-size: 12px; }
+/* Supersatz */
+.grp-card { align-items: center; border-left: 4px solid var(--accent); }
+.grp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.grp-title { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.grp-ex { font-weight: 500; }
+.grp-ex .check { font-size: 15px; }
+.grp-btn { display: flex; margin: 0 auto 6px; color: var(--accent); border-style: dashed; background: transparent; }
+.grp-names { margin: 2px 0 10px; font-weight: 600; }
+.round { margin-bottom: 18px; }
+.round > h3 { margin: 14px 0 8px; font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); }
+.round-ex { display: flex; justify-content: space-between; align-items: center; margin: 0 2px 4px; font-weight: 600; color: var(--text); text-decoration: none; }
+.round-ex .chev { font-size: 18px; }
+.sheet-note { margin: 0 0 8px; font-size: 14px; }
 .set-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .set-btns .btn { margin: 0 0 8px; }
 .btn:disabled { opacity: .4; cursor: default; }
