@@ -278,7 +278,6 @@ const state = {
 };
 const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all',
   chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null, grpPick: null };
-let form = null;     // Formularzustand (Übung/Training bearbeiten)
 let single = null;   // „Einzelne Übung erfassen“ (nur im Speicher)
 let cur = null;      // aktuell geöffnete Übung
 
@@ -645,10 +644,8 @@ async function discardGallery(exId) {
   galCache.delete(exId);
   await idb.del('gal:' + exId);
 }
-const editsEx = exId => form && form.kind === 'ex' && (form.id || form.newId) === exId;
-const curTitle = exId => editsEx(exId) ? form.photo : (exById(exId)?.photo || '');
+const curTitle = exId => exById(exId)?.photo || '';
 function setTitle(exId, n) {
-  if (editsEx(exId)) form.photo = n;
   const ex = exById(exId);
   if (ex && ex.photo !== n) pushOp({ t: 'updEx', id: exId, patch: { photo: n } });
 }
@@ -680,8 +677,8 @@ function galSection(exId) {
     <div class="gal-grid" id="gal" data-ex="${exId}"></div>
     <p class="hint gal-hint">Tippe ein Foto an, um es als Übungsbild zu wählen.</p>
     <div class="photo-btns">
-      <label class="btn">📷 Aufnehmen<input type="file" accept="image/*,video/*" capture="environment" data-bind="media" data-ex="${exId}" hidden></label>
-      <label class="btn">⬆️ Hochladen<input type="file" accept="image/*,video/*" multiple data-bind="media" data-ex="${exId}" hidden></label>
+      <label class="btn">Aufnehmen<input type="file" accept="image/*,video/*" capture="environment" data-bind="media" data-ex="${exId}" hidden></label>
+      <label class="btn">Hochladen<input type="file" accept="image/*,video/*" multiple data-bind="media" data-ex="${exId}" hidden></label>
     </div>
   </section>`;
 }
@@ -927,22 +924,15 @@ function render() {
   if (p[0] === 'tr' && p[2] === 'ex') html = viewExercise(p[3], p[1]);
   else if (p[0] === 'tr' && p[2] === 'g') html = viewGroup(p[1], p[3]);
   else if (p[0] === 'tr' && p[1]) html = viewTraining(p[1]);
-  else if (p[0] === 'ex' && p[1] === 'new') html = viewExerciseEdit(null, q);
-  else if (p[0] === 'ex' && p[2] === 'edit') html = viewExerciseEdit(p[1], q);
   else if (p[0] === 'ex' && p[1]) html = viewExercise(p[1], null);
   else if (p[0] === 'fb' && p[1] === 'new') html = viewFeedbackEdit(null);
   else if (p[0] === 'fb' && p[1]) html = viewFeedbackEdit(p[1]);
   else if (p[0] === 'fb') html = viewFeedbackList();
   else html = viewHome();
   if (p[0] !== 'fb' || !p[1]) fbForm = null;
-  if (!/^(tr|ex)$/.test(p[0]) || !/edit|new/.test(p.join('/'))) {
-    // neue Übung nicht gespeichert: deren Fotos/Videos wieder verwerfen
-    if (form && form.kind === 'ex' && !form.id && form.newId && !exById(form.newId)) discardGallery(form.newId);
-    form = null;
-  }
   openSwipe = null; sw = null;
   if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
@@ -956,7 +946,7 @@ function header(title, { back, right = '', fb = true, rename = '' } = {}) {
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
     ${h1}${right}
-    <span class="hbtns">${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben">💬</button>' : ''}${saveBadge()}</span>
+    <span class="hbtns">${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H9l-4 4v-4H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>' : ''}${saveBadge()}</span>
   </header>`;
 }
 const thumb = ex => `<span class="thumb" ${ex.photo ? `data-photo="${esc(ex.photo)}"` : ''}><span>${esc((ex.name[0] || '?').toUpperCase())}</span></span>`;
@@ -1003,7 +993,7 @@ function viewHome() {
       <h2>Übungen</h2>
       <input class="search" type="search" placeholder="Übung suchen…" data-bind="homeSearch" value="${esc(ui.homeSearch)}">
       <div id="exlist">${homeExList()}</div>
-      <a class="btn add" href="#/ex/new">+ Übung hinzufügen</a>
+      <button class="btn add" data-act="newEx">+ Übung hinzufügen</button>
     </section>
     <section>
       <h2>Daten</h2>
@@ -1052,7 +1042,7 @@ function viewTraining(id) {
   const isDone = exId => running && entryChanged(exById(exId), d.ex[exId]);
   let pos = 0; // Anzahl Übungen vor dem jeweiligen Block (für „+ Übung hier einfügen“)
   const rows = trBlocks(t, ids).map((b, bi) => {
-    const ins = bi > 0 ? insBtn('insEx', pos, '+ Übung hier einfügen') : '';
+    const ins = bi > 0 ? insBtn('insEx', pos, 'Übung hier einfügen') : '';
     pos += b.ids.length;
     const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
       + (isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : '');
@@ -1152,10 +1142,7 @@ function viewGroup(trId, gid) {
     ${running ? '<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>' : ''}
     <div id="rounds" ${editable ? 'data-setsort="rounds"' : ''}>${roundsHTML()}</div>
     ${editable ? '<p class="hint sort-hint">„Runde …“ lange drücken und ziehen, um eine Runde zu verschieben.</p>' : ''}
-    ${editable ? `<div class="set-btns">
-      <button class="btn" data-act="delRound" ${curItems().some(c => c.entry.sets.length > 1) ? '' : 'disabled'}>− Runde entfernen</button>
-      <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>
-    </div>` : ''}
+    ${editable ? '<button class="btn add" data-act="addRound">+ Runde hinzufügen</button>' : ''}
     <div class="actions">
       ${running ? '' : '<p class="hint">Starte das Training, um Werte einzutragen.</p>'}
       <a class="btn ${running ? 'primary' : ''}" href="#/tr/${trId}">Zurück zum Training</a>
@@ -1173,63 +1160,27 @@ function pickCandidates() {
 function viewPicker() {
   const t = trById(ui.picker.trId);
   if (!t) return '';
-  const running = draft()?.trainingId === t.id;
-  const newHref = running ? '#/ex/new?session=1' : `#/ex/new?tr=${t.id}&back=${encodeURIComponent(`#/tr/${t.id}`)}`;
   return `<div class="backdrop" data-act="closePicker"></div>
   <div class="sheet" role="dialog" aria-label="Übung hinzufügen">
     <div class="sheet-head"><h3>Übung hinzufügen</h3><button class="icon-btn" data-act="closePicker" aria-label="Schließen">✕</button></div>
     <input class="search" type="search" placeholder="Übung suchen…" data-bind="pickSearch" value="${esc(ui.pickSearch)}">
     <div id="picklist" class="sheet-list">${pickList(pickCandidates())}</div>
-    <a class="btn add" href="${newHref}" data-act="closePickerNav">+ Neue Übung erstellen</a>
+    <button class="btn add" data-act="newEx">+ Neue Übung erstellen</button>
   </div>`;
 }
 const pickList = list => list.map(ex => `<button class="row" data-act="pick" data-id="${ex.id}">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span><span class="chev">+</span></button>`).join('')
   || '<p class="empty">Keine weiteren Übungen.</p>';
 
-// ---------- Übung bearbeiten / neu
-function viewExerciseEdit(id, q) {
-  const ex = id ? exById(id) : null;
-  if (id && !ex) return notFound();
-  if (!form || form.key !== location.hash) {
-    const trPre = q.get('tr');
-    form = {
-      key: location.hash, kind: 'ex', id, name: ex?.name || '', type: ex?.type || 'weight',
-      rmin: ex?.rmin ?? 0, rmax: ex?.rmax ?? 20, photo: ex?.photo || '', newId: id ? null : uid(),
-      trainings: ex ? state.trainings.filter(t => t.exercises.includes(id)).map(t => t.id) : (trPre ? [trPre] : []),
-      session: q.has('session'), back: q.get('back') || '',
-    };
-  }
-  const f = form;
-  const back = f.back || (f.session ? `#/tr/${draft()?.trainingId}` : id ? `#/ex/${id}` : '#/');
-  return `${header(id ? 'Übung bearbeiten' : 'Neue Übung', { back })}
-  <main class="form">
-    <label class="field"><span>Name</span><input data-bind="f" data-k="name" value="${esc(f.name)}" placeholder="z. B. Bankdrücken"></label>
-    <div class="field"><span>Typ</span>
-      ${id ? `<p class="static">${f.type === 'bw' ? 'Körpergewicht (nur Wiederholungen)' : 'Gewicht'} <small class="muted">· nicht änderbar</small></p>` : `
-      <div class="seg">
-        <label><input type="radio" name="type" value="weight" data-bind="f" data-k="type" ${f.type === 'weight' ? 'checked' : ''}><span>Gewicht</span></label>
-        <label><input type="radio" name="type" value="bw" data-bind="f" data-k="type" ${f.type === 'bw' ? 'checked' : ''}><span>Körpergewicht</span></label>
-      </div>`}
-    </div>
-    <div class="field"><span>Übungsbild</span>
-      <div class="photo-lg ${f.photo ? '' : 'empty'}" ${f.photo ? `data-photo="${esc(f.photo)}" data-act="openTitle" data-ex="${id || f.newId}"` : ''}>${f.photo ? '' : 'Kein Übungsbild – unten Fotos hinzufügen'}</div>
-    </div>
-    ${galSection(id || f.newId)}
-    <div class="field"><span>Bereich Wiederholungen („von“ = Vorschlag, solange es keine Werte vom letzten Mal gibt)</span>
-      <div class="two"><label>von <input type="number" inputmode="numeric" min="0" data-bind="f" data-k="rmin" value="${esc(f.rmin)}"></label>
-      <label>bis <input type="number" inputmode="numeric" min="1" data-bind="f" data-k="rmax" value="${esc(f.rmax)}"></label></div>
-    </div>
-    ${state.trainings.length ? `<div class="field"><span>In Trainings</span>
-      ${state.trainings.map(t => `<label class="row check-row"><span class="row-name">${esc(t.name)}</span><input type="checkbox" data-bind="ftr" value="${t.id}" ${f.trainings.includes(t.id) ? 'checked' : ''}></label>`).join('')}
-    </div>` : ''}
-    <div class="actions">
-      <button class="btn primary" data-act="saveEx">Speichern</button>
-      <a class="btn" href="${back}">Abbrechen</a>
-      ${id ? '<button class="btn danger-outline" data-act="delEx">Übung löschen</button>' : ''}
-    </div>
-  </main>`;
+// ---------- Neue Übung: nur der Typ wird einmalig abgefragt, der Name ist danach gleich zum Umbenennen offen
+function viewNewEx() {
+  return `<div class="backdrop" data-act="closeNewEx"></div>
+  <div class="sheet" role="dialog" aria-label="Neue Übung">
+    <div class="sheet-head"><h3>Neue Übung</h3><button class="icon-btn" data-act="closeNewEx" aria-label="Schließen">✕</button></div>
+    <p class="muted sheet-note">Wie wird die Übung gemessen? Das lässt sich später nicht mehr ändern.</p>
+    <button class="btn primary" data-act="createEx" data-type="weight">Gewicht</button>
+    <button class="btn" data-act="createEx" data-type="bw">Körpergewicht <small class="muted">· nur Wiederholungen</small></button>
+  </div>`;
 }
-
 // ---------- Übung ansehen / erfassen
 // Seite mit mehreren Übungen (Supersatz) oder einer: cur.items = { exId: { ex, entry } }, sonst cur.ex/cur.entry
 const curItems = () => cur?.items ? Object.values(cur.items) : cur ? [cur] : [];
@@ -1276,11 +1227,11 @@ function setCard(ex, entry, i, editable) {
   // Löschen per Wischen über die Kopfzeile (der Regler darunter wird selbst seitlich gezogen)
   return editable ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
 }
-// schmaler Knopf zwischen zwei Sätzen/Runden
-const insBtn = (act, pos, label) => `<button class="ins" data-act="${act}" data-pos="${pos}">${label}</button>`;
+// kleines, dezentes „+“ zwischen zwei Einträgen (Übungen, Sätze, Runden)
+const insBtn = (act, pos, label) => `<button class="ins" data-act="${act}" data-pos="${pos}" aria-label="${label}" title="${label}"><span>+</span></button>`;
 const setsHTML = () => {
   const ed = cur.mode !== 'view';
-  return cur.entry.sets.map((_, i) => (ed && i > 0 ? insBtn('insSet', i, '+ Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed)).join('')
+  return cur.entry.sets.map((_, i) => (ed && i > 0 ? insBtn('insSet', i, 'Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed)).join('')
     || '<p class="empty">Keine Sätze.</p>';
 };
 // Supersatz: Sätze nach Runden (Runde 1 = Satz 1 jeder Übung, …)
@@ -1290,7 +1241,7 @@ function roundsHTML() {
   const ed = cur.mode !== 'view';
   let h = '';
   for (let r = 0; r < n; r++) {
-    if (ed && r > 0) h += insBtn('insRound', r, '+ Runde hier einfügen');
+    if (ed && r > 0) h += insBtn('insRound', r, 'Runde hier einfügen');
     h += `<section class="round" data-i="${r}"><h3>Runde ${r + 1}</h3>
       ${its.filter(c => r < c.entry.sets.length).map(c => `<a class="round-ex" href="#/tr/${cur.trId}/ex/${c.ex.id}">${esc(c.ex.name)} <span class="chev">›</span></a>
         ${setCard(c.ex, c.entry, r, cur.mode !== 'view')}`).join('')}
@@ -1317,26 +1268,24 @@ function viewExercise(exId, trId) {
   cur = { ex, entry, mode, trId };
   const editable = mode !== 'view';
   const back = trId ? `#/tr/${trId}` : '#/';
-  const editHref = `#/ex/${exId}/edit?back=${encodeURIComponent(location.hash)}`;
   const mx = maxUsed(ex, entry);
   // Diagramm-Filter: aus einem Training geöffnet = dieses Training, sonst „Alle“
   if (ui.chartKey !== location.hash) { ui.chartKey = location.hash; ui.chartTr = trId ? (trById(trId)?.name ?? '') : ''; }
   const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...exTrainings(exId)])];
   const chartNames = ex.type === 'weight' ? ['Gewichtsverlauf', 'Gesamtgewicht'] : ['Max. Wiederholungen', 'Summe Wiederholungen'];
   afterRender.push(drawCharts);
-  // Aus einem Training heraus gibt es kein „Bearbeiten“: alles Nötige lässt sich direkt hier anpassen
-  return `${header(ex.name, { back, rename: `ex:${exId}`, right: trId ? '' : `<a class="icon-btn edit" href="${editHref}" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
+  // keine Bearbeiten-Seite: Name per Doppeltipp, Fotos in der Galerie, Löschen per Wischen auf der Startseite
+  return `${header(ex.name, { back, rename: `ex:${exId}` })}
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
     ${ex.photo ? `<div class="photo-lg tappable" data-photo="${esc(ex.photo)}" data-act="openTitle" data-ex="${exId}" aria-label="Galerie öffnen"></div>` : ''}
     ${mode === 'training' ? `<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>` : ''}
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
     ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
-    <div class="actions">
-      ${mode === 'view' && !trId ? '<button class="btn primary" data-act="startSingle">Einzelne Übung erfassen</button>' : ''}
+    ${mode === 'view' && !trId ? '' : `<div class="actions">
       ${mode === 'view' && trId ? '<p class="hint">Starte das Training, um Werte einzutragen.</p>' : ''}
       ${mode === 'single' ? '<button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button>' : ''}
       ${mode === 'training' ? `<a class="btn primary" href="${back}">Zurück zum Training</a>` : ''}
-    </div>
+    </div>`}
     <section class="charts">
       <div class="ranges time" role="group" aria-label="Zeitraum">
         ${[['3m', '3 Monate'], ['6m', '6 Monate'], ['1y', '1 Jahr'], ['2y', '2 Jahre'], ['all', 'Gesamt']]
@@ -1351,6 +1300,7 @@ function viewExercise(exId, trId) {
       <div class="chart" id="chart1"></div>
     </section>
     ${galSection(exId)}
+    ${mode === 'view' && !trId ? '<div class="actions"><button class="btn primary" data-act="startSingle">Einzelne Übung erfassen</button></div>' : ''}
   </main>`;
 }
 
@@ -1364,10 +1314,7 @@ function entryHTML(ex, entry, trId, mx) {
     ${trId && trById(trId) ? schemeBox(ex, trById(trId)) : ''}
     <div id="sets" data-setsort="sets">${setsHTML()}</div>
     ${entry.sets.length > 1 ? '<p class="hint sort-hint">Satz an der Kopfzeile lange drücken und ziehen, um ihn zu verschieben.</p>' : ''}
-    <div class="set-btns">
-      <button class="btn" data-act="delLastSet" ${entry.sets.length > 1 ? '' : 'disabled'}>− Satz entfernen</button>
-      <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>
-    </div>`;
+    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`;
 }
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
 function highlightsHTML(ex, trId) {
@@ -1397,7 +1344,7 @@ function schemeBox(ex, t) {
   const py = t.pyr?.[ex.id];
   const stepper = (k, v, unit) => `<div class="pyr-step"><span class="muted">${k === 'w' ? 'Gewicht' : 'Wdh.'} je Satz</span>
     <button class="step sm" data-act="pyrStep" data-k="${k}" data-d="-1" aria-label="weniger">−</button>
-    <b>${signed(v).replace('.', ',')} ${unit}</b>
+    <input class="pyr-in" type="number" step="any" data-bind="pyr" data-k="${k}" value="${v}" aria-label="${k === 'w' ? 'Gewicht' : 'Wiederholungen'} je Satz">${unit ? `<span class="muted">${unit}</span>` : ''}
     <button class="step sm" data-act="pyrStep" data-k="${k}" data-d="1" aria-label="mehr">+</button></div>`;
   return `<div class="card-flat scheme">
     <div class="scheme-head"><span class="muted">Satzschema in „${esc(t.name)}“</span></div>
@@ -1598,10 +1545,10 @@ const ACTIONS = {
       if (t && entry.sets.length > 0 && t.sets[exId] !== entry.sets.length) { t.sets[exId] = entry.sets.length; setsChanged = true; }
     }
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
-    if (!rowOps && !confirm('Es wurden keine Werte geändert. Training trotzdem beenden?')) return;
     if (setsChanged) saveTrainings();
+    // neu hinzugefügte Übungen bleiben im Training (entfernen geht jederzeit per Wischen)
     const added = d.added.filter(x => t && !t.exercises.includes(x) && exById(x));
-    if (added.length && confirm(`Neu hinzugefügte Übungen dauerhaft ins Training „${t.name}“ übernehmen?\n\n${added.map(x => '• ' + exById(x).name).join('\n')}`)) {
+    if (added.length) {
       t.exercises.push(...added);
       // an der Stelle einsortieren, an die sie im Training geschoben wurden
       if (d.order) { const pos = id => { const k = d.order.indexOf(id); return k < 0 ? 1e9 : k; }; t.exercises.sort((a, b) => pos(a) - pos(b)); }
@@ -1617,7 +1564,6 @@ const ACTIONS = {
   openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
   insEx(el) { ACTIONS.openPicker(el); },
   closePicker() { ui.picker = false; render(); },
-  closePickerNav(el) { ui.picker = false; go(el.getAttribute('href').slice(1)); },
   pick(el) {
     const p = ui.picker; const t = p && trById(p.trId); if (!t) return;
     const id = el.dataset.id, d = draft(), running = d && d.trainingId === t.id;
@@ -1648,10 +1594,8 @@ const ACTIONS = {
   addSet() { addSetTo(cur); persistEntry(); rerenderSets(); refreshMaxUI(); },
   insSet(el) { insertSetAt(cur, +el.dataset.pos); persistEntry(); rerenderSets(); refreshMaxUI(); },
   insRound(el) { const pos = +el.dataset.pos; curItems().forEach(c => insertSetAt(c, Math.min(pos, c.entry.sets.length))); persistEntry(); rerenderSets(); refreshMaxUI(); },
-  delLastSet() { if (cur.entry.sets.length > 1) { cur.entry.sets.pop(); persistEntry(); rerenderSets(); refreshMaxUI(); } },
   // Supersatz: Runde = je Übung ein Satz
   addRound() { curItems().forEach(addSetTo); persistEntry(); rerenderSets(); refreshMaxUI(); },
-  delRound() { curItems().forEach(c => { if (c.entry.sets.length > 1) c.entry.sets.pop(); }); persistEntry(); rerenderSets(); refreshMaxUI(); },
   // Dropsätze
   addDrop(el) {
     const c = cx(el), s = c.entry.sets[+el.dataset.i];
@@ -1719,7 +1663,7 @@ const ACTIONS = {
   range(el) { ui.range = el.dataset.r; $$('.ranges.time .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
 
   // Einzelne Übung
-  startSingle() { single = { exId: cur.ex.id, entry: newEntry(cur.ex) }; render(); },
+  startSingle() { single = { exId: cur.ex.id, entry: newEntry(cur.ex) }; render(); window.scrollTo(0, 0); },
   cancelSingle() { single = null; render(); },
   saveSingle() {
     const now = new Date();
@@ -1733,38 +1677,25 @@ const ACTIONS = {
     render();
   },
 
-  // Übung speichern / löschen
-  async saveEx() {
-    const f = form;
-    const name = f.name.trim();
-    if (!name) return alert('Bitte einen Namen eingeben.');
-    if (state.model.exercises.some(e => e.id !== f.id && e.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits eine Übung mit diesem Namen.');
-    const rmin = parseInt(f.rmin, 10), rmax = parseInt(f.rmax, 10);
-    if (!(rmin >= 0) || !(rmax > rmin)) return alert('Bitte einen gültigen Bereich für die Wiederholungen angeben („bis“ muss größer als „von“ sein).');
-    const id = f.id || f.newId;
-    const photo = f.photo || '';
-    if (f.id) pushOp({ t: 'updEx', id, patch: { name, photo, rmin, rmax } });
-    else pushOp({ t: 'addEx', ex: { id, name, type: f.type, photo, created: iso(new Date()), rmin, rmax } });
-    let changed = false;
-    for (const t of state.trainings) {
-      const has = t.exercises.includes(id), want = f.trainings.includes(t.id);
-      if (want && !has) { t.exercises.push(id); changed = true; }
-      if (!want && has) { t.exercises = t.exercises.filter(x => x !== id); changed = true; }
+  // Neue Übung: Typ abfragen, dann mit Platzhalternamen anlegen (Name gleich zum Umbenennen offen)
+  newEx() { ui.newEx = ui.picker ? { trId: ui.picker.trId, pos: ui.picker.pos } : {}; ui.picker = false; render(); },
+  closeNewEx() { ui.newEx = null; render(); },
+  createEx(el) {
+    const ctx = ui.newEx || {}; ui.newEx = null;
+    let name = 'Neue Übung', n = 2;
+    while (state.model.exercises.some(e => e.name.trim().toLowerCase() === name.toLowerCase())) name = `Neue Übung ${n++}`;
+    const id = uid();
+    pushOp({ t: 'addEx', ex: { id, name, type: el.dataset.type === 'bw' ? 'bw' : 'weight', photo: '', created: iso(new Date()), rmin: 0, rmax: 20 } });
+    const t = ctx.trId && trById(ctx.trId);
+    if (t) { // aus „Übung hinzufügen“ eines Trainings: gleich an der gewählten Stelle einfügen
+      const d = draft(), running = d && d.trainingId === t.id;
+      const ids = sessionExIds(t, d);
+      if (running) { d.added.push(id); saveDraft(d); } else t.exercises.push(id);
+      ids.splice(Math.min(ctx.pos ?? ids.length, ids.length), 0, id);
+      saveOrder(t.id, ids);
     }
-    if (changed) saveTrainings();
-    let target = f.back || `#/ex/${id}`;
-    if (f.session) {
-      const d = draft();
-      if (d) { if (!d.added.includes(id)) d.added.push(id); saveDraft(d); target = `#/tr/${d.trainingId}`; }
-    }
-    form = null;
-    toast('Übung gespeichert');
-    if (location.hash === target) render(); else go(target);
-  },
-  delEx() {
-    if (!deleteExercise(exById(form.id))) return;
-    form = null;
-    go('#/');
+    ui.rename = `ex:${id}`;
+    go(t ? `#/tr/${t.id}/ex/${id}` : `#/ex/${id}`);
   },
 
   // Löschen per Wischen
@@ -1900,8 +1831,14 @@ const BIND = {
   homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
   pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); },
   desc(el) { autoGrow(el); },
-  f(el) { form[el.dataset.k] = el.value; },
-  ftr(el) { form.trainings = el.checked ? [...new Set([...form.trainings, el.value])] : form.trainings.filter(x => x !== el.value); },
+  // Pyramide: Stufe je Satz direkt eintippen (Vorschläge der Sätze passen sich sofort an)
+  pyr(el) {
+    const p = trById(cur.trId)?.pyr?.[cur.ex.id]; if (!p) return;
+    const v = parseFloat(String(el.value).replace(',', '.'));
+    if (!Number.isFinite(v)) return;
+    p[el.dataset.k] = Math.round(v * 100) / 100;
+    saveTrainings(); updateSetsFrom(cur, 0); refreshMaxUI();
+  },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (f) importExcel(f); },
   async media(el) {
     const files = [...(el.files || [])];

@@ -244,17 +244,10 @@ body.viewer-open { overflow: hidden; }
 .weight-row, .max-row { display: flex; align-items: flex-end; gap: 12px; }
 .weight-row { margin-bottom: 10px; }
 .pct { flex: none; padding-bottom: 12px; font-size: 14px; color: var(--muted); min-width: 96px; text-align: right; }
-.reps-row { display: flex; align-items: center; gap: 10px; }
-.reps-row .muted { flex: 1; font-size: 13px; }
-.reps-row output { min-width: 36px; text-align: center; font-size: 22px; font-weight: 700; }
-.reps-row output.ghost { color: var(--ghost); }
 .step {
   width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--surface-2); color: var(--text); font-size: 22px; cursor: pointer;
 }
-input[type=range] { width: 100%; height: 32px; margin: 6px 0 0; accent-color: var(--accent); }
-input[type=range].ghost { accent-color: var(--ghost); }
-.range-scale { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .viewing .set { background: var(--surface); }
 .set-head .chip { flex: none; }
 /* Dropsätze */
@@ -277,7 +270,10 @@ input[type=range].ghost { accent-color: var(--ghost); }
 .scheme-head { font-size: 13px; }
 .pyr-step { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .pyr-step .muted { flex: 1; font-size: 14px; }
-.pyr-step b { min-width: 64px; text-align: center; }
+.pyr-in { width: 64px; min-height: 34px; padding: 4px 6px; text-align: center; font-weight: 700; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }
+.pyr-in { -moz-appearance: textfield; appearance: textfield; }
+.pyr-in::-webkit-inner-spin-button, .pyr-in::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.pyr-step .pyr-in + .muted { flex: none; margin-left: -4px; }
 .scheme small { display: block; font-size: 12px; }
 /* Supersatz: normale Zeilen in einem leicht farbigen Kasten */
 .swipe[data-kind=grp] { border-radius: 16px; margin-bottom: 10px; }
@@ -285,8 +281,10 @@ input[type=range].ghost { accent-color: var(--ghost); }
 .grp-box .row { margin-bottom: 6px; }
 .grp-box .row:last-child { margin-bottom: 0; }
 [data-sortable].sorting > .swipe.dragging > .grp-box { box-shadow: 0 8px 24px rgba(0,0,0,.25); }
-/* Sätze/Runden einfügen und verschieben */
-.ins { display: block; width: 100%; margin: -4px 0 6px; padding: 4px; border: 0; background: transparent; color: var(--accent); font: 500 13px/1.2 system-ui, sans-serif; cursor: pointer; opacity: .75; }
+/* Einfügen zwischen zwei Einträgen: kleines, dezentes „+“ (die ganze Breite ist tippbar) */
+.ins { display: flex; justify-content: center; width: 100%; margin: -7px 0 3px; padding: 2px 0; border: 0; background: transparent; cursor: pointer; }
+.ins span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font: 400 15px/1 system-ui, sans-serif; opacity: .8; }
+.ins:active span { color: var(--accent); border-color: var(--accent); }
 [data-setsort].sorting > .ins { visibility: hidden; }
 [data-setsort] .set-head, .round > h3 { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 [data-setsort].sorting > .swipe, [data-setsort].sorting > .round { transition: transform .15s ease; }
