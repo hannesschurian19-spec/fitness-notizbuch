@@ -29,6 +29,12 @@ header.top {
   padding: calc(10px + env(safe-area-inset-top)) 0 10px; background: var(--bg);
 }
 header.top h1 { flex: 1; min-width: 0; margin: 0; font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Umbenennen per Doppeltipp */
+header.top h1[data-rename] { cursor: pointer; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.rename-in {
+  flex: 1; min-width: 0; margin: 0; padding: 6px 10px; font: 700 20px/1.2 system-ui, -apple-system, sans-serif;
+  color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; outline: none;
+}
 .icon-btn {
   display: inline-grid; place-items: center; width: 40px; height: 40px; flex: none;
   border: 0; border-radius: 10px; background: transparent; color: var(--text);
@@ -71,7 +77,22 @@ h3 { margin: 0; font-size: 15px; }
   color: inherit; text-decoration: none; cursor: pointer;
 }
 /* Training: Beschreibung & Umsortieren */
-.tr-desc { margin: 2px 0 14px; color: var(--muted); white-space: pre-line; }
+.tr-desc-row { display: flex; align-items: flex-start; gap: 6px; margin: 2px 0 12px; }
+.tr-desc { flex: 1; margin: 6px 0 0; color: var(--muted); white-space: pre-line; }
+.tr-desc-row .icon-btn.small { font-size: 15px; width: 30px; height: 30px; }
+.desc-box { display: flex; align-items: flex-end; gap: 8px; margin: 2px 0 12px; }
+.desc-edit {
+  flex: 1; min-height: 40px; resize: none; overflow: hidden; padding: 8px 10px;
+  font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--accent); border-radius: 10px;
+}
+.desc-box .btn.small { margin: 0; width: auto; }
+/* Übungsseite: Highlights */
+.highlights { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
+.hl:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.hl { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.hl-label { font-size: 13px; color: var(--muted); }
+.hl-val { font-size: 22px; font-variant-numeric: tabular-nums; }
+.hl small { font-size: 13px; }
 [data-sortable] > .swipe { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 [data-sortable].sorting > .swipe { transition: transform .15s ease; }
 [data-sortable].sorting > .swipe.dragging { transition: none; z-index: 3; overflow: visible; }
@@ -239,12 +260,16 @@ input[type=range].ghost { accent-color: var(--ghost); }
 /* Dropsätze */
 .drops { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
 .drop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
-.drop-lbl { flex: none; width: 62px; font-size: 13px; color: var(--muted); }
-.drop-row input { width: 72px; min-height: 38px; padding: 6px 8px; font-weight: 600; text-align: right; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.drop-lbl { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.drop-row input { min-width: 0; min-height: 38px; padding: 6px 8px; font-weight: 600; text-align: right; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.drop-row input.dw { width: 68px; }
+.drop-row input.dr { width: 46px; }
 .drop-row input:disabled { background: var(--surface-2); }
-.drop-row > .muted { flex: 1; font-size: 13px; }
-.drop-row output { min-width: 28px; text-align: center; font-size: 18px; font-weight: 700; }
-.drop-row output.ghost { color: var(--ghost); }
+.drop-head { display: flex; gap: 6px; font-size: 11px; color: var(--muted); }
+/* Wiederholungen als Zahlenfeld mit − / + */
+.reps-in { margin-bottom: 0; align-items: flex-end; }
+.rep-btns { display: flex; gap: 6px; flex: none; }
+.rep-btns .step { height: 46px; width: 46px; }
 .step.sm { width: 34px; height: 34px; font-size: 18px; flex: none; }
 .drop-row .icon-btn.small { width: 28px; }
 /* Satzschema / Pyramide */
@@ -254,13 +279,20 @@ input[type=range].ghost { accent-color: var(--ghost); }
 .pyr-step .muted { flex: 1; font-size: 14px; }
 .pyr-step b { min-width: 64px; text-align: center; }
 .scheme small { display: block; font-size: 12px; }
-/* Supersatz */
-.grp-card { align-items: center; border-left: 4px solid var(--accent); }
-.grp-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.grp-title { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
-.grp-ex { font-weight: 500; }
-.grp-ex .check { font-size: 15px; }
-.grp-btn { display: flex; margin: 0 auto 6px; color: var(--accent); border-style: dashed; background: transparent; }
+/* Supersatz: normale Zeilen in einem leicht farbigen Kasten */
+.swipe[data-kind=grp] { border-radius: 16px; margin-bottom: 10px; }
+.grp-box { padding: 6px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 16px; }
+.grp-box .row { margin-bottom: 6px; }
+.grp-box .row:last-child { margin-bottom: 0; }
+[data-sortable].sorting > .swipe.dragging > .grp-box { box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+/* Sätze/Runden einfügen und verschieben */
+.ins { display: block; width: 100%; margin: -4px 0 6px; padding: 4px; border: 0; background: transparent; color: var(--accent); font: 500 13px/1.2 system-ui, sans-serif; cursor: pointer; opacity: .75; }
+[data-setsort].sorting > .ins { visibility: hidden; }
+[data-setsort] .set-head, .round > h3 { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+[data-setsort].sorting > .swipe, [data-setsort].sorting > .round { transition: transform .15s ease; }
+[data-setsort].sorting > .dragging { transition: none; z-index: 3; position: relative; }
+[data-setsort].sorting > .dragging .set { border-color: var(--accent); box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+[data-setsort].sorting > .round.dragging { background: var(--bg); }
 .grp-names { margin: 2px 0 10px; font-weight: 600; }
 .round { margin-bottom: 18px; }
 .round > h3 { margin: 14px 0 8px; font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--accent); }

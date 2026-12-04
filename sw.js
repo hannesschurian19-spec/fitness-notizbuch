@@ -1,5 +1,5 @@
 // Service Worker: App offline verfügbar machen
-const VERSION = 'fn-v7';
+const VERSION = 'fn-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 

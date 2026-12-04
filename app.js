@@ -751,7 +751,9 @@ const newSet = () => ({ w: null, r: null, ok: false });
 const newDrop = () => ({ w: null, r: null });
 const DROP_FACTOR = 0.8; // Vorschlag für einen Drop: 20 % leichter
 const dropWeight = w => { const v = Math.round(w * DROP_FACTOR / 2.5) * 2.5; return v > 0 ? v : Math.round(w * DROP_FACTOR * 2) / 2; };
-const clampReps = (ex, v) => Math.min(ex.rmax, Math.max(ex.rmin, v));
+const clampReps = (ex, v) => Math.max(0, v);
+// eingetippte Wiederholungen: leer/ungültig = kein Eintrag (grauer Vorschlag gilt)
+const toReps = v => { const n = parseInt(String(v).trim(), 10); return n >= 0 ? n : null; };
 // Pyramiden-Einstellung der Übung im Training dieser Eingabe (null = normal)
 const pyrOf = (ex, entry) => (entry?.trId && trById(entry.trId)?.pyr?.[ex.id]) || null;
 // Name des Trainings, zu dem eine Eingabe gehört (null = Einzelerfassung)
@@ -787,6 +789,29 @@ function addSetTo(c) {
   }
   sets.push(s);
 }
+// Graue Vorschläge festhalten, bevor sich Satznummern verschieben (sonst „wandern“ die Werte vom letzten Mal)
+function pinGhosts(c) {
+  const { ex, entry } = c;
+  const pins = entry.sets.map((s, i) => {
+    const inf = setInfo(ex, entry, i);
+    return { g: s.g || (inf.ph ? { weight: inf.weight, reps: inf.reps } : null), drops: (s.drops || []).map((_, k) => { const di = dropInfo(ex, entry, i, k); return { weight: di.weight, reps: di.reps }; }) };
+  });
+  entry.sets.forEach((s, i) => { if (pins[i].g) s.g = pins[i].g; (s.drops || []).forEach((d, k) => { d.g = pins[i].drops[k]; }); });
+}
+// Satz an Position pos einfügen (übernimmt die Werte des Satzes darüber wie „+ Satz“)
+function insertSetAt(c, pos) {
+  pinGhosts(c);
+  const sets = c.entry.sets;
+  const tmp = { ex: c.ex, entry: { ...c.entry, sets: sets.slice(0, pos) } };
+  addSetTo(tmp);
+  sets.splice(pos, 0, tmp.entry.sets[pos]);
+}
+function moveSet(c, from, to) {
+  const sets = c.entry.sets;
+  if (from === to || from >= sets.length) return;
+  pinGhosts(c);
+  sets.splice(Math.min(to, sets.length - 1), 0, sets.splice(from, 1)[0]);
+}
 function setCountOp(ex, entry) {
   const n = entry.sets.length;
   return n > 0 && n !== ex.sets ? { t: 'updEx', id: ex.id, patch: { sets: n } } : null;
@@ -813,14 +838,15 @@ function setInfo(ex, entry, i) {
     ghostR: s.r == null && !s.ok,
   };
 }
-// Werte eines Dropsatzes: eingetragen, sonst vom letzten Mal, sonst 20 % leichter als davor
+// Werte eines Dropsatzes: Gewicht eingetragen, sonst vom letzten Mal, sonst 20 % leichter als davor;
+// Wiederholungen eingetragen, sonst wie der Satz darüber
 function dropInfo(ex, entry, i, k) {
   const d = entry.sets[i].drops[k];
   const prev = k ? dropInfo(ex, entry, i, k - 1) : setInfo(ex, entry, i);
-  const ph = lastSets(ex.id, entryTr(entry))[i]?.drops?.[k]
+  const ph = d.g ?? lastSets(ex.id, entryTr(entry))[i]?.drops?.[k]
     ?? (prev.weight != null ? { weight: dropWeight(prev.weight), reps: prev.reps } : null);
   const wTyped = parseNum(d.w);
-  return { ph, weight: wTyped ?? ph?.weight ?? null, reps: d.r ?? ph?.reps ?? prev.reps, ghostW: wTyped == null, ghostR: d.r == null };
+  return { ph, weight: wTyped ?? ph?.weight ?? null, reps: d.r ?? prev.reps, ghostW: wTyped == null, ghostR: d.r == null };
 }
 // Schwerstes Gewicht der geänderten Sätze dieser Eingabe
 function bestSetWeight(ex, entry) {
@@ -898,9 +924,7 @@ function render() {
   const { parts: p, q } = route();
   afterRender = [];
   let html;
-  if (p[0] === 'tr' && p[1] === 'new') html = viewTrainingEdit(null);
-  else if (p[0] === 'tr' && p[2] === 'edit') html = viewTrainingEdit(p[1]);
-  else if (p[0] === 'tr' && p[2] === 'ex') html = viewExercise(p[3], p[1]);
+  if (p[0] === 'tr' && p[2] === 'ex') html = viewExercise(p[3], p[1]);
   else if (p[0] === 'tr' && p[2] === 'g') html = viewGroup(p[1], p[3]);
   else if (p[0] === 'tr' && p[1]) html = viewTraining(p[1]);
   else if (p[0] === 'ex' && p[1] === 'new') html = viewExerciseEdit(null, q);
@@ -917,16 +941,21 @@ function render() {
     form = null;
   }
   openSwipe = null; sw = null;
-  if (ui.grpPick && !(p[0] === 'tr' && p[1] === ui.grpPick.trId && !p[2])) ui.grpPick = null;
+  if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
   app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
 
-function header(title, { back, right = '', fb = true } = {}) {
+// rename = „tr:<id>“ bzw. „ex:<id>“: Doppeltipp auf den Namen benennt um (generelle Regel für Namen)
+function header(title, { back, right = '', fb = true, rename = '' } = {}) {
+  const h1 = rename && ui.rename === rename
+    ? `<input class="rename-in" data-rename-in="${rename}" value="${esc(title)}" enterkeyhint="done" aria-label="Neuer Name">`
+    : `<h1 ${rename ? `data-rename="${rename}" title="Doppeltippen zum Umbenennen"` : ''}>${esc(title)}</h1>`;
+  if (rename && ui.rename === rename) afterRender.push(() => { const i = $('.rename-in'); if (i) { i.focus(); i.select(); } });
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
-    <h1>${esc(title)}</h1>${right}
+    ${h1}${right}
     <span class="hbtns">${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben">💬</button>' : ''}${saveBadge()}</span>
   </header>`;
 }
@@ -968,7 +997,7 @@ function viewHome() {
         const n = t.exercises.filter(exById).length;
         return swipeWrap(`<a class="card" href="#/tr/${t.id}"><span class="card-title">${esc(t.name)}</span><span class="muted">${n} ${n === 1 ? 'Übung' : 'Übungen'}</span></a>`, 'tr', `data-id="${t.id}"`);
       }).join('') || '<p class="empty">Noch keine Trainings.</p>'}
-      <a class="btn add" href="#/tr/new">+ Training hinzufügen</a>
+      <button class="btn add" data-act="newTr">+ Training hinzufügen</button>
     </section>
     <section>
       <h2>Übungen</h2>
@@ -1021,39 +1050,51 @@ function viewTraining(id) {
   const other = d && !running ? trById(d.trainingId) : null;
   const ids = sessionExIds(t, d);
   const isDone = exId => running && entryChanged(exById(exId), d.ex[exId]);
-  const rows = trBlocks(t, ids).map(b => {
-    if (b.group) { // Supersatz: ein Block an der Stelle der ersten Übung
+  let pos = 0; // Anzahl Übungen vor dem jeweiligen Block (für „+ Übung hier einfügen“)
+  const rows = trBlocks(t, ids).map((b, bi) => {
+    const ins = bi > 0 ? insBtn('insEx', pos, '+ Übung hier einfügen') : '';
+    pos += b.ids.length;
+    const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
+      + (isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : '');
+    if (b.group) { // Supersatz: normale Zeilen in einem leicht farbigen Kasten, Antippen öffnet die Rundenansicht
       const g = b.group;
-      return swipeWrap(`<a class="row grp-card" href="#/tr/${id}/g/${g.id}">
-        <span class="grp-body"><span class="grp-title">Supersatz · ${b.ids.length} Übungen</span>
-          ${b.ids.map(x => `<span class="grp-ex">${esc(exById(x).name)}${isDone(x) ? ' <span class="check">✓</span>' : ''}${t.pyr?.[x] ? ' <small class="tag">Pyramide</small>' : ''}</span>`).join('')}</span>
-        <span class="chev">›</span></a>`, 'grp', `data-id="g:${g.id}"`, '', 'Trennen');
+      return ins + swipeWrap(`<div class="grp-box">${b.ids.map(x => exRow(exById(x), `#/tr/${id}/g/${g.id}`, right(x))).join('')}</div>`, 'grp', `data-id="g:${g.id}"`, '', 'Trennen');
     }
-    const exId = b.ids[0], ex = exById(exId);
-    const extra = (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '');
-    return swipeWrap(exRow(ex, `#/tr/${id}/ex/${exId}`, `${extra}${isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : ''}`), 'trex', `data-id="${exId}"`, '', 'Entfernen');
+    const exId = b.ids[0];
+    return ins + swipeWrap(exRow(exById(exId), `#/tr/${id}/ex/${exId}`, right(exId)), 'trex', `data-id="${exId}"`, '', 'Entfernen');
   }).join('') || '<p class="empty">Diesem Training sind noch keine Übungen zugeordnet.</p>';
   const free = ids.filter(x => !groupOf(t, x, ids)).length;
+  const listBtns = `<div class="set-btns">
+      <button class="btn" data-act="openGroup" ${free > 1 ? '' : 'disabled'}>Supersatz bilden</button>
+      <button class="btn add" data-act="openPicker" data-pos="${ids.length}">+ Übung hinzufügen</button>
+    </div>`;
   let actions;
   if (running) {
-    actions = `<button class="btn add" data-act="openPicker">+ Übung hinzufügen</button>
-      <button class="btn primary" data-act="finish">Training beenden</button>
+    actions = `<button class="btn primary" data-act="finish">Training beenden</button>
       <button class="btn danger-outline" data-act="abort">Abbrechen ohne Speichern</button>`;
   } else if (other) {
     actions = `<p class="hint">Es läuft bereits das Training „${esc(other.name)}“. <a href="#/tr/${other.id}">Dorthin wechseln</a></p>`;
   } else {
     actions = `<button class="btn primary" data-act="start">Training starten</button>`;
   }
-  return `${header(t.name, { back: '#/', right: running ? '' : `<a class="icon-btn edit" href="#/tr/${id}/edit" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
+  // Beschreibung: kleiner Stift rechts klappt ein Textfeld auf, so hoch wie der Text
+  const desc = ui.descEdit === id
+    ? `<div class="desc-box"><textarea class="desc-edit" data-bind="desc" rows="1" maxlength="400" placeholder="z. B. Fokus Oberkörper, 90 s Pause">${esc(t.desc || '')}</textarea>
+        <button class="btn small" data-act="descDone">Fertig</button></div>`
+    : `<div class="tr-desc-row">${t.desc ? `<p class="tr-desc">${esc(t.desc)}</p>` : '<p class="tr-desc muted">Beschreibung hinzufügen</p>'}
+        <button class="icon-btn small edit" data-act="descEdit" aria-label="Beschreibung bearbeiten" title="Beschreibung bearbeiten">✎</button></div>`;
+  if (ui.descEdit === id) afterRender.push(() => { const ta = $('.desc-edit'); if (ta) { autoGrow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } });
+  return `${header(t.name, { back: '#/', rename: `tr:${id}` })}
   <main>
-    ${t.desc ? `<p class="tr-desc">${esc(t.desc)}</p>` : ''}
+    ${desc}
     ${running ? `<p class="pill">Training läuft seit ${d.startTime}</p>` : ''}
     <div class="list" data-sortable="${id}">${rows}</div>
-    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern.</p>' : ''}
-    ${free > 1 ? '<button class="btn small grp-btn" data-act="openGroup">⛓ Supersatz bilden</button>' : ''}
+    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern. Nach links wischen entfernt eine Übung.</p>' : ''}
+    ${listBtns}
     <div class="actions">${actions}</div>
   </main>`;
 }
+const autoGrow = ta => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight + 2}px`; };
 // Supersatz einer Übung (nur wenn mindestens 2 seiner Übungen in dieser Einheit vorkommen)
 function groupOf(t, exId, ids) {
   const g = (t.groups || []).find(gr => gr.ex.includes(exId));
@@ -1071,6 +1112,7 @@ function trBlocks(t, ids) {
   }
   return out;
 }
+// „Supersatz bilden“ (Trainingsseite): Auswahl aus den Übungen ohne Gruppe
 function viewGroupPick() {
   const t = trById(ui.grpPick.trId); if (!t) return '';
   const ids = sessionExIds(t, draft());
@@ -1108,7 +1150,8 @@ function viewGroup(trId, gid) {
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
     ${running ? '<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>' : ''}
-    <div id="rounds">${roundsHTML()}</div>
+    <div id="rounds" ${editable ? 'data-setsort="rounds"' : ''}>${roundsHTML()}</div>
+    ${editable ? '<p class="hint sort-hint">„Runde …“ lange drücken und ziehen, um eine Runde zu verschieben.</p>' : ''}
     ${editable ? `<div class="set-btns">
       <button class="btn" data-act="delRound" ${curItems().some(c => c.entry.sets.length > 1) ? '' : 'disabled'}>− Runde entfernen</button>
       <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>
@@ -1120,56 +1163,28 @@ function viewGroup(trId, gid) {
   </main>`;
 }
 
-function viewPicker() {
-  const d = draft();
-  const t = d && trById(d.trainingId);
-  if (!t) return '';
+// Übungen, die noch nicht in der Einheit sind (Auswahl für „+ Übung hinzufügen / hier einfügen“)
+function pickCandidates() {
+  const t = trById(ui.picker.trId), d = draft();
   const inSession = new Set(sessionExIds(t, d));
   const q = ui.pickSearch.trim().toLowerCase();
-  const list = sortByName(state.model.exercises).filter(e => !inSession.has(e.id) && e.name.toLowerCase().includes(q));
+  return sortByName(state.model.exercises).filter(e => !inSession.has(e.id) && e.name.toLowerCase().includes(q));
+}
+function viewPicker() {
+  const t = trById(ui.picker.trId);
+  if (!t) return '';
+  const running = draft()?.trainingId === t.id;
+  const newHref = running ? '#/ex/new?session=1' : `#/ex/new?tr=${t.id}&back=${encodeURIComponent(`#/tr/${t.id}`)}`;
   return `<div class="backdrop" data-act="closePicker"></div>
   <div class="sheet" role="dialog" aria-label="Übung hinzufügen">
     <div class="sheet-head"><h3>Übung hinzufügen</h3><button class="icon-btn" data-act="closePicker" aria-label="Schließen">✕</button></div>
     <input class="search" type="search" placeholder="Übung suchen…" data-bind="pickSearch" value="${esc(ui.pickSearch)}">
-    <div id="picklist" class="sheet-list">${pickList(list)}</div>
-    <a class="btn add" href="#/ex/new?session=1" data-act="closePickerNav">+ Neue Übung erstellen</a>
+    <div id="picklist" class="sheet-list">${pickList(pickCandidates())}</div>
+    <a class="btn add" href="${newHref}" data-act="closePickerNav">+ Neue Übung erstellen</a>
   </div>`;
 }
 const pickList = list => list.map(ex => `<button class="row" data-act="pick" data-id="${ex.id}">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span><span class="chev">+</span></button>`).join('')
   || '<p class="empty">Keine weiteren Übungen.</p>';
-
-// ---------- Training bearbeiten / neu
-function trExList() {
-  const q = ui.trSearch.trim().toLowerCase();
-  const list = sortByName(state.model.exercises).filter(e => e.name.toLowerCase().includes(q));
-  return list.map(ex => `<label class="row check-row">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span>
-      <input type="checkbox" data-bind="tex" value="${ex.id}" ${form.exercises.includes(ex.id) ? 'checked' : ''}></label>`).join('')
-    || `<p class="empty">${state.model.exercises.length ? 'Keine Übung gefunden.' : 'Noch keine Übungen angelegt.'}</p>`;
-}
-function viewTrainingEdit(id) {
-  const t = id ? trById(id) : null;
-  if (id && !t) return notFound();
-  if (form && form.key !== location.hash && form.parent?.key === location.hash) form = form.parent;
-  if (!form || form.key !== location.hash) {
-    form = { key: location.hash, kind: 'tr', id, name: t?.name || '', desc: t?.desc || '', exercises: [...(t?.exercises || [])] };
-    ui.trSearch = '';
-  }
-  const back = id ? `#/tr/${id}` : '#/';
-  return `${header(id ? 'Training bearbeiten' : 'Neues Training', { back })}
-  <main>
-    <label class="field"><span>Name</span><input data-bind="f" data-k="name" value="${esc(form.name)}" placeholder="z. B. Push, Beine, Ganzkörper"></label>
-    <label class="field"><span>Beschreibung</span><textarea data-bind="f" data-k="desc" rows="3" maxlength="400" placeholder="z. B. Fokus Oberkörper, 90 s Pause zwischen den Sätzen">${esc(form.desc)}</textarea></label>
-    <h2>Übungen in diesem Training</h2>
-    <input class="search" type="search" placeholder="Übung suchen…" data-bind="trSearch" value="${esc(ui.trSearch)}">
-    <div id="trexlist">${trExList()}</div>
-    <a class="btn add" href="#/ex/new?tr=${id || ''}&back=${encodeURIComponent(location.hash)}">+ Neue Übung erstellen</a>
-    <div class="actions">
-      <button class="btn primary" data-act="saveTr">Speichern</button>
-      <a class="btn" href="${back}">Abbrechen</a>
-      ${id ? '<button class="btn danger-outline" data-act="delTr">Training löschen</button>' : ''}
-    </div>
-  </main>`;
-}
 
 // ---------- Übung bearbeiten / neu
 function viewExerciseEdit(id, q) {
@@ -1177,9 +1192,7 @@ function viewExerciseEdit(id, q) {
   if (id && !ex) return notFound();
   if (!form || form.key !== location.hash) {
     const trPre = q.get('tr');
-    const parent = form && form.kind === 'tr' && form.key === q.get('back') ? form : null;
     form = {
-      parent,
       key: location.hash, kind: 'ex', id, name: ex?.name || '', type: ex?.type || 'weight',
       rmin: ex?.rmin ?? 0, rmax: ex?.rmax ?? 20, photo: ex?.photo || '', newId: id ? null : uid(),
       trainings: ex ? state.trainings.filter(t => t.exercises.includes(id)).map(t => t.id) : (trPre ? [trPre] : []),
@@ -1202,7 +1215,7 @@ function viewExerciseEdit(id, q) {
       <div class="photo-lg ${f.photo ? '' : 'empty'}" ${f.photo ? `data-photo="${esc(f.photo)}" data-act="openTitle" data-ex="${id || f.newId}"` : ''}>${f.photo ? '' : 'Kein Übungsbild – unten Fotos hinzufügen'}</div>
     </div>
     ${galSection(id || f.newId)}
-    <div class="field"><span>Bereich Wiederholungen (Schieberegler)</span>
+    <div class="field"><span>Bereich Wiederholungen („von“ = Vorschlag, solange es keine Werte vom letzten Mal gibt)</span>
       <div class="two"><label>von <input type="number" inputmode="numeric" min="0" data-bind="f" data-k="rmin" value="${esc(f.rmin)}"></label>
       <label>bis <input type="number" inputmode="numeric" min="1" data-bind="f" data-k="rmax" value="${esc(f.rmax)}"></label></div>
     </div>
@@ -1224,13 +1237,15 @@ const cx = el => { const c = el.closest('[data-ex]'); return (c && cur.items?.[c
 const setSel = (c, i) => `.set[data-ex="${c.ex.id}"][data-i="${i}"]`;
 function dropRow(ex, entry, i, k, editable) {
   const d = entry.sets[i].drops[k], di = dropInfo(ex, entry, i, k);
+  // Drops werden immer mit ihrem Satz gespeichert, deshalb sind die Vorschläge dunkel (= übernommen)
   return `<div class="drop-row" data-k="${k}">
     <span class="drop-lbl">↳ Drop ${k + 1}</span>
-    <input inputmode="decimal" autocomplete="off" data-bind="dw" data-i="${i}" data-k="${k}" value="${esc(d.w ?? '')}"
-      placeholder="${di.ph?.weight != null ? fmtNum(di.ph.weight) : ''}" aria-label="Gewicht Drop ${k + 1}" ${editable ? '' : 'disabled'}><span class="muted">kg</span>
-    ${editable ? `<button class="step sm" data-act="dropRep" data-d="-1" data-i="${i}" data-k="${k}" aria-label="weniger">−</button>` : ''}
-    <output data-dr="${k}" class="${di.ghostR ? 'ghost' : ''}">${di.reps}</output>
-    ${editable ? `<button class="step sm" data-act="dropRep" data-d="1" data-i="${i}" data-k="${k}" aria-label="mehr">+</button>
+    <input class="confirmed dw" inputmode="decimal" autocomplete="off" data-bind="dw" data-i="${i}" data-k="${k}" value="${esc(d.w ?? '')}"
+      placeholder="${di.ph?.weight != null ? fmtNum(di.ph.weight) : ''}" aria-label="Gewicht Drop ${k + 1} in kg" ${editable ? '' : 'disabled'}>
+    <input class="confirmed dr" inputmode="numeric" autocomplete="off" data-bind="dr" data-i="${i}" data-k="${k}" value="${esc(d.r ?? '')}"
+      placeholder="${di.reps}" aria-label="Wiederholungen Drop ${k + 1}" ${editable ? '' : 'disabled'}>
+    ${editable ? `<button class="step sm" data-act="dropRep" data-d="-1" data-i="${i}" data-k="${k}" aria-label="weniger">−</button>
+    <button class="step sm" data-act="dropRep" data-d="1" data-i="${i}" data-k="${k}" aria-label="mehr">+</button>
     <button class="icon-btn small" data-act="delDrop" data-i="${i}" data-k="${k}" aria-label="Drop entfernen">✕</button>` : ''}
   </div>`;
 }
@@ -1249,28 +1264,34 @@ function setCard(ex, entry, i, editable) {
           placeholder="${inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''}" ${editable ? '' : 'disabled'}></label>
       <span class="pct" data-pct="${i}">${pctText(ex, entry, inf.weight)}</span>
     </div>` : ''}
-    <div class="reps-row">
-      <span class="muted">Wiederholungen</span>
-      ${editable ? `<button class="step" data-act="rep" data-d="-1" data-i="${i}" aria-label="weniger">−</button>` : ''}
-      <output data-rv="${i}" class="${inf.ghostR ? 'ghost' : ''}">${inf.reps}</output>
-      ${editable ? `<button class="step" data-act="rep" data-d="1" data-i="${i}" aria-label="mehr">+</button>` : ''}
+    <div class="weight-row reps-in">
+      <label class="field inline"><span>Wiederholungen</span>
+        <input inputmode="numeric" autocomplete="off" class="${s.ok ? 'confirmed' : ''}" data-bind="r" data-i="${i}" value="${esc(s.r ?? '')}"
+          placeholder="${inf.reps}" ${editable ? '' : 'disabled'}></label>
+      ${editable ? `<span class="rep-btns"><button class="step" data-act="rep" data-d="-1" data-i="${i}" aria-label="weniger">−</button>
+      <button class="step" data-act="rep" data-d="1" data-i="${i}" aria-label="mehr">+</button></span>` : ''}
     </div>
-    <input type="range" min="${ex.rmin}" max="${ex.rmax}" step="1" value="${inf.reps}" class="${inf.ghostR ? 'ghost' : ''}" data-bind="r" data-i="${i}" ${editable ? '' : 'disabled'} aria-label="Wiederholungen Satz ${i + 1}">
-    <div class="range-scale"><span>${ex.rmin}</span><span>${ex.rmax}</span></div>
     ${drops.length ? `<div class="drops">${drops.map((_, k) => dropRow(ex, entry, i, k, editable)).join('')}</div>` : ''}
   </div>`;
   // Löschen per Wischen über die Kopfzeile (der Regler darunter wird selbst seitlich gezogen)
-  return editable ? swipeWrap(card, 'set', `data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
+  return editable ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
 }
-const setsHTML = () => cur.entry.sets.map((_, i) => setCard(cur.ex, cur.entry, i, cur.mode !== 'view')).join('')
-  || '<p class="empty">Keine Sätze.</p>';
+// schmaler Knopf zwischen zwei Sätzen/Runden
+const insBtn = (act, pos, label) => `<button class="ins" data-act="${act}" data-pos="${pos}">${label}</button>`;
+const setsHTML = () => {
+  const ed = cur.mode !== 'view';
+  return cur.entry.sets.map((_, i) => (ed && i > 0 ? insBtn('insSet', i, '+ Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed)).join('')
+    || '<p class="empty">Keine Sätze.</p>';
+};
 // Supersatz: Sätze nach Runden (Runde 1 = Satz 1 jeder Übung, …)
 function roundsHTML() {
   const its = cur.order.map(id => cur.items[id]);
   const n = Math.max(0, ...its.map(c => c.entry.sets.length));
+  const ed = cur.mode !== 'view';
   let h = '';
   for (let r = 0; r < n; r++) {
-    h += `<section class="round"><h3>Runde ${r + 1}</h3>
+    if (ed && r > 0) h += insBtn('insRound', r, '+ Runde hier einfügen');
+    h += `<section class="round" data-i="${r}"><h3>Runde ${r + 1}</h3>
       ${its.filter(c => r < c.entry.sets.length).map(c => `<a class="round-ex" href="#/tr/${cur.trId}/ex/${c.ex.id}">${esc(c.ex.name)} <span class="chev">›</span></a>
         ${setCard(c.ex, c.entry, r, cur.mode !== 'view')}`).join('')}
     </section>`;
@@ -1303,22 +1324,13 @@ function viewExercise(exId, trId) {
   const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...exTrainings(exId)])];
   const chartNames = ex.type === 'weight' ? ['Gewichtsverlauf', 'Gesamtgewicht'] : ['Max. Wiederholungen', 'Summe Wiederholungen'];
   afterRender.push(drawCharts);
-  return `${header(ex.name, { back, right: `<a class="icon-btn edit" href="${editHref}" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
+  // Aus einem Training heraus gibt es kein „Bearbeiten“: alles Nötige lässt sich direkt hier anpassen
+  return `${header(ex.name, { back, rename: `ex:${exId}`, right: trId ? '' : `<a class="icon-btn edit" href="${editHref}" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
     ${ex.photo ? `<div class="photo-lg tappable" data-photo="${esc(ex.photo)}" data-act="openTitle" data-ex="${exId}" aria-label="Galerie öffnen"></div>` : ''}
     ${mode === 'training' ? `<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>` : ''}
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
-    ${ex.type === 'weight' ? `<div class="max-row card-flat">
-      <label class="field inline"><span>Max-Gewicht (kg)</span>
-        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}" ${editable ? '' : 'disabled'}></label>
-      <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
-    </div>` : ''}
-    ${trId && trById(trId) ? schemeBox(ex, trById(trId)) : ''}
-    <div id="sets">${setsHTML()}</div>
-    ${editable ? `<div class="set-btns">
-      <button class="btn" data-act="delLastSet" ${entry.sets.length > 1 ? '' : 'disabled'}>− Satz entfernen</button>
-      <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>
-    </div>` : ''}
+    ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
     <div class="actions">
       ${mode === 'view' && !trId ? '<button class="btn primary" data-act="startSingle">Einzelne Übung erfassen</button>' : ''}
       ${mode === 'view' && trId ? '<p class="hint">Starte das Training, um Werte einzutragen.</p>' : ''}
@@ -1342,6 +1354,44 @@ function viewExercise(exId, trId) {
   </main>`;
 }
 
+// Eingabe (Training oder „Einzelne Übung erfassen“): Max, Satzschema, Sätze
+function entryHTML(ex, entry, trId, mx) {
+  return `${ex.type === 'weight' ? `<div class="max-row card-flat">
+      <label class="field inline"><span>Max-Gewicht (kg)</span>
+        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}"></label>
+      <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
+    </div>` : ''}
+    ${trId && trById(trId) ? schemeBox(ex, trById(trId)) : ''}
+    <div id="sets" data-setsort="sets">${setsHTML()}</div>
+    ${entry.sets.length > 1 ? '<p class="hint sort-hint">Satz an der Kopfzeile lange drücken und ziehen, um ihn zu verschieben.</p>' : ''}
+    <div class="set-btns">
+      <button class="btn" data-act="delLastSet" ${entry.sets.length > 1 ? '' : 'disabled'}>− Satz entfernen</button>
+      <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>
+    </div>`;
+}
+// Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
+function highlightsHTML(ex, trId) {
+  const ss = sessions(ex.id).filter(s => s.sets.length);
+  const fmtD = s => fmtDate(s.t);
+  const tile = (label, val, sub = '') => `<div class="hl"><span class="hl-label">${label}</span><b class="hl-val">${val}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</div>`;
+  const tiles = [];
+  if (ex.type === 'weight') {
+    const mxs = sessions(ex.id).filter(s => s.max != null), m = mxs[mxs.length - 1];
+    tiles.push(tile('Max-Gewicht', m ? `${fmtNum(m.max)} kg` : '–', m ? fmtD(m) : ''));
+    // schwerster Satz: höchstes Gewicht, bei Gleichstand mehr Wiederholungen (nur Hauptsätze)
+    let best = null;
+    for (const s of ss) for (const r of s.sets) if (r.weight != null && (!best || r.weight > best.r.weight || (r.weight === best.r.weight && (r.reps ?? 0) > (best.r.reps ?? 0)))) best = { r, s };
+    tiles.push(tile('Schwerster Satz', best ? `${fmtNum(best.r.weight)} kg × ${best.r.reps ?? '–'}` : '–', best ? fmtD(best.s) : ''));
+  } else {
+    let best = null;
+    for (const s of ss) for (const r of s.sets) if (r.reps != null && (!best || r.reps > best.r.reps)) best = { r, s };
+    tiles.push(tile('Meiste Wiederholungen', best ? `${best.r.reps}` : '–', best ? `in einem Satz · ${fmtD(best.s)}` : ''));
+  }
+  const tr = trId && trById(trId)?.name;
+  const nTr = tr ? ss.filter(s => s.sets.some(r => (r.tr || '') === tr)).length : 0;
+  tiles.push(tile('Trainings', `${ss.length}`, tr ? `davon ${nTr} in „${esc(tr)}“` : ss.length ? `zuletzt ${fmtD(ss[ss.length - 1])}` : ''));
+  return `<div class="highlights">${tiles.join('')}</div>`;
+}
 // Satzschema dieser Übung im Training: normal oder Pyramide (mit Stufe je Satz)
 function schemeBox(ex, t) {
   const py = t.pyr?.[ex.id];
@@ -1365,16 +1415,17 @@ function updateSetUI(c, i) {
   if (!card) return;
   const s = c.entry.sets[i], inf = setInfo(c.ex, c.entry, i);
   const pct = $('[data-pct]', card); if (pct) pct.textContent = pctText(c.ex, c.entry, inf.weight);
-  const out = $(`[data-rv="${i}"]`, card); out.textContent = inf.reps; out.classList.toggle('ghost', inf.ghostR);
-  const rng = $('input[type=range]', card); rng.value = inf.reps; rng.classList.toggle('ghost', inf.ghostR);
+  const ri = $('input[data-bind=r]', card);
+  if (ri) { ri.placeholder = inf.reps; ri.classList.toggle('confirmed', s.ok); if (document.activeElement !== ri) ri.value = s.r ?? ''; }
   const w = $('input[data-bind=w]', card);
   if (w) { w.classList.toggle('confirmed', s.ok); w.placeholder = inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''; }
   const chip = $('[data-act=same]', card); if (chip) { chip.classList.toggle('on', s.ok); chip.textContent = (s.ok ? '✓ ' : '') + 'wie letztes Mal'; }
   (s.drops || []).forEach((_, k) => {
     const row = $(`.drop-row[data-k="${k}"]`, card); if (!row) return;
     const di = dropInfo(c.ex, c.entry, i, k);
-    $('input', row).placeholder = di.ph?.weight != null ? fmtNum(di.ph.weight) : '';
-    const o = $('output', row); o.textContent = di.reps; o.classList.toggle('ghost', di.ghostR);
+    $('input.dw', row).placeholder = di.ph?.weight != null ? fmtNum(di.ph.weight) : '';
+    const dr = $('input.dr', row); dr.placeholder = di.reps;
+    if (document.activeElement !== dr) dr.value = c.entry.sets[i].drops[k].r ?? '';
   });
 }
 // ab Satz i alles aktualisieren (Pyramiden- und Drop-Vorschläge hängen vom Satz davor ab)
@@ -1499,10 +1550,15 @@ function drawChart(el, c, from, to) {
     const left = X / W * r.width;
     tip.style.left = `${Math.min(Math.max(left, 90), r.width - 90)}px`;
   };
-  hit.addEventListener('pointermove', show);
+  // Antippen zeigt den Wert; er bleibt stehen, bis man woanders auf den Bildschirm tippt
   hit.addEventListener('pointerdown', show);
-  hit.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
+  hit.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse' || ev.buttons) show(ev); });
 }
+document.addEventListener('pointerdown', e => {
+  if (e.target.closest?.('.plot .hit')) return;
+  $$('.plot .tip').forEach(t => { t.hidden = true; });
+  $$('.plot .cross').forEach(c => c.setAttribute('visibility', 'hidden'));
+});
 
 // =====================================================================
 // Aktionen
@@ -1557,19 +1613,41 @@ const ACTIONS = {
     ui.exportPrompt = !!localStorage.getItem(LS.dirty);
     go('#/');
   },
-  openPicker() { ui.picker = true; ui.pickSearch = ''; render(); },
+  // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
+  openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
+  insEx(el) { ACTIONS.openPicker(el); },
   closePicker() { ui.picker = false; render(); },
   closePickerNav(el) { ui.picker = false; go(el.getAttribute('href').slice(1)); },
   pick(el) {
-    const d = draft(); if (!d) return;
-    const id = el.dataset.id;
-    if ((d.removed || []).includes(id)) d.removed = d.removed.filter(x => x !== id);
-    else if (!d.added.includes(id)) d.added.push(id);
-    saveDraft(d); ui.picker = false; render();
+    const p = ui.picker; const t = p && trById(p.trId); if (!t) return;
+    const id = el.dataset.id, d = draft(), running = d && d.trainingId === t.id;
+    const ids = sessionExIds(t, d);
+    if (running) {
+      if ((d.removed || []).includes(id)) d.removed = d.removed.filter(x => x !== id);
+      else if (!d.added.includes(id)) d.added.push(id);
+      saveDraft(d);
+    } else if (!t.exercises.includes(id)) t.exercises.push(id);
+    ids.splice(Math.min(p.pos, ids.length), 0, id);
+    saveOrder(t.id, ids);
+    ui.picker = false; render();
   },
+  // Training anlegen: sofort mit Platzhalternamen, der Name ist gleich zum Umbenennen offen
+  newTr() {
+    let name = 'Neues Training', n = 2;
+    while (state.trainings.some(t => t.name.toLowerCase() === name.toLowerCase())) name = `Neues Training ${n++}`;
+    const id = uid();
+    state.trainings.push({ id, name, desc: '', exercises: [], sets: {}, pyr: {}, groups: [] });
+    saveTrainings();
+    ui.rename = `tr:${id}`;
+    go(`#/tr/${id}`);
+  },
+  descEdit() { ui.descEdit = route().parts[1]; render(); },
+  descDone() { const ta = $('.desc-edit'); if (ta) saveDesc(ta); ui.descEdit = null; render(); },
 
   // Sätze: ein neuer Satz übernimmt die Werte des Satzes darüber (fest bleibt fest, grau bleibt grau)
   addSet() { addSetTo(cur); persistEntry(); rerenderSets(); refreshMaxUI(); },
+  insSet(el) { insertSetAt(cur, +el.dataset.pos); persistEntry(); rerenderSets(); refreshMaxUI(); },
+  insRound(el) { const pos = +el.dataset.pos; curItems().forEach(c => insertSetAt(c, Math.min(pos, c.entry.sets.length))); persistEntry(); rerenderSets(); refreshMaxUI(); },
   delLastSet() { if (cur.entry.sets.length > 1) { cur.entry.sets.pop(); persistEntry(); rerenderSets(); refreshMaxUI(); } },
   // Supersatz: Runde = je Übung ein Satz
   addRound() { curItems().forEach(addSetTo); persistEntry(); rerenderSets(); refreshMaxUI(); },
@@ -1588,6 +1666,7 @@ const ACTIONS = {
     const c = cx(el), i = +el.dataset.i, k = +el.dataset.k;
     const d = c.entry.sets[i].drops[k];
     d.r = Math.max(0, dropInfo(c.ex, c.entry, i, k).reps + +el.dataset.d);
+    const dr = $(`${setSel(c, i)} .drop-row[data-k="${k}"] input.dr`); if (dr) dr.value = d.r;
     persistEntry(); updateSetUI(c, i);
   },
   // Satzschema der Übung im Training: normal oder Pyramide
@@ -1605,10 +1684,10 @@ const ACTIONS = {
     saveTrainings(); render();
   },
   // Supersatz-Gruppen
-  openGroup() { ui.grpPick = { trId: route().parts[1], sel: [] }; render(); },
+  openGroup() { ui.grpPick = { key: location.hash, trId: route().parts[1], sel: [] }; render(); },
   closeGroup() { ui.grpPick = null; render(); },
   makeGroup() {
-    const g = ui.grpPick, t = trById(g?.trId); if (!t) return;
+    const g = ui.grpPick; const t = g && trById(g.trId); if (!t) return;
     const ids = sessionExIds(t, draft());
     const sel = ids.filter(id => g.sel.includes(id));
     if (sel.length < 2) return alert('Bitte mindestens zwei Übungen auswählen.');
@@ -1616,8 +1695,8 @@ const ACTIONS = {
     // Übungen der Gruppe direkt hintereinander einsortieren (an der Stelle der ersten)
     const rest = ids.filter(id => !sel.includes(id));
     rest.splice(ids.slice(0, ids.indexOf(sel[0])).filter(id => !sel.includes(id)).length, 0, ...sel);
+    saveOrder(t.id, rest); // speichert auch die Trainings
     ui.grpPick = null;
-    saveOrder(t.id, rest);
     toast('Supersatz gebildet');
     render();
   },
@@ -1634,6 +1713,7 @@ const ACTIONS = {
   rep(el) {
     const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i], inf = setInfo(c.ex, c.entry, i);
     s.r = clampReps(c.ex, inf.reps + +el.dataset.d);
+    const ri = $(`${setSel(c, i)} input[data-bind=r]`); if (ri) ri.value = s.r;
     s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI();
   },
   range(el) { ui.range = el.dataset.r; $$('.ranges.time .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
@@ -1677,9 +1757,7 @@ const ACTIONS = {
       const d = draft();
       if (d) { if (!d.added.includes(id)) d.added.push(id); saveDraft(d); target = `#/tr/${d.trainingId}`; }
     }
-    // Aus „Training bearbeiten“ heraus angelegt: dort gleich anhaken
-    form = f.parent || null;
-    if (form && form.kind === 'tr' && !f.id && !form.exercises.includes(id)) form.exercises.push(id);
+    form = null;
     toast('Übung gespeichert');
     if (location.hash === target) render(); else go(target);
   },
@@ -1762,31 +1840,6 @@ const ACTIONS = {
     render(); renderViewer();
   },
 
-  // Training speichern / löschen
-  saveTr() {
-    const name = form.name.trim();
-    if (!name) return alert('Bitte einen Namen eingeben.');
-    if (name.toLowerCase() === SINGLE.toLowerCase()) return alert(`„${SINGLE}“ ist für einzeln erfasste Übungen reserviert. Bitte einen anderen Namen wählen.`);
-    if (state.trainings.some(t => t.id !== form.id && t.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits ein Training mit diesem Namen.');
-    let id = form.id;
-    const desc = (form.desc || '').trim();
-    if (id) {
-      const t = trById(id);
-      // umbenannt: Namen in den bisherigen Einträgen (Spalte „Training“) mitändern
-      if (t.name !== name) commitOps([{ t: 'renTr', from: t.name, to: name }]);
-      t.name = name; t.desc = desc; t.exercises = [...form.exercises];
-    }
-    else { id = uid(); state.trainings.push({ id, name, desc, exercises: [...form.exercises], sets: {} }); }
-    saveTrainings();
-    form = null;
-    toast('Training gespeichert');
-    go(`#/tr/${id}`);
-  },
-  delTr() {
-    if (!deleteTraining(trById(form.id))) return;
-    form = null;
-    go('#/');
-  },
 };
 
 function deleteExercise(ex) {
@@ -1845,16 +1898,10 @@ function removeFromTraining(trId, exId) {
 
 const BIND = {
   homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
-  trSearch(el) { ui.trSearch = el.value; $('#trexlist').innerHTML = trExList(); loadPhotos($('#trexlist')); },
-  pickSearch(el) {
-    ui.pickSearch = el.value; const d = draft(); const t = trById(d.trainingId); const inS = new Set(sessionExIds(t, d));
-    const q = el.value.trim().toLowerCase();
-    $('#picklist').innerHTML = pickList(sortByName(state.model.exercises).filter(e => !inS.has(e.id) && e.name.toLowerCase().includes(q)));
-    loadPhotos($('#picklist'));
-  },
+  pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); },
+  desc(el) { autoGrow(el); },
   f(el) { form[el.dataset.k] = el.value; },
   ftr(el) { form.trainings = el.checked ? [...new Set([...form.trainings, el.value])] : form.trainings.filter(x => x !== el.value); },
-  tex(el) { form.exercises = el.checked ? [...new Set([...form.exercises, el.value])] : form.exercises.filter(x => x !== el.value); },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (f) importExcel(f); },
   async media(el) {
     const files = [...(el.files || [])];
@@ -1866,7 +1913,8 @@ const BIND = {
     render();
   },
   w(el) { const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i]; s.w = el.value; s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI(); },
-  r(el) { const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i]; s.r = +el.value; s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI(); },
+  r(el) { const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i]; s.r = toReps(el.value); s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI(); },
+  dr(el) { const c = cx(el), i = +el.dataset.i; c.entry.sets[i].drops[+el.dataset.k].r = toReps(el.value); persistEntry(); updateSetUI(c, i); },
   dw(el) { const c = cx(el), i = +el.dataset.i; c.entry.sets[i].drops[+el.dataset.k].w = el.value; persistEntry(); updateSetUI(c, i); },
   max(el) { cur.entry.max = el.value; persistEntry(); updateSetsFrom(cur, 0); refreshMaxUI(); },
   grpSel(el) { const g = ui.grpPick; g.sel = el.checked ? [...new Set([...g.sel, el.value])] : g.sel.filter(x => x !== el.value); },
@@ -1881,6 +1929,51 @@ document.addEventListener('click', e => {
   e.preventDefault();
   fn(el, e);
 });
+// ---------- Beschreibung eines Trainings direkt auf der Trainingsseite
+function saveDesc(ta) {
+  const t = trById(route().parts[1]); if (!t) return;
+  const v = ta.value.trim();
+  if ((t.desc || '') !== v) { t.desc = v; saveTrainings(); }
+}
+// ---------- Umbenennen per Doppeltipp auf den Namen (Training, Übung)
+let lastTap = { key: '', t: 0 };
+document.addEventListener('click', e => {
+  const h = e.target.closest('[data-rename]'); if (!h) return;
+  const now = Date.now(), key = h.dataset.rename;
+  if (lastTap.key === key && now - lastTap.t < 450) { lastTap = { key: '', t: 0 }; ui.rename = key; render(); }
+  else lastTap = { key, t: now };
+});
+function renameItem(key, name) {
+  const [kind, id] = key.split(':');
+  if (kind === 'tr') {
+    const t = trById(id); if (!t || t.name === name) return;
+    if (name.toLowerCase() === SINGLE.toLowerCase()) return alert(`„${SINGLE}“ ist für einzeln erfasste Übungen reserviert. Bitte einen anderen Namen wählen.`);
+    if (state.trainings.some(x => x.id !== id && x.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits ein Training mit diesem Namen.');
+    // Namen in den bisherigen Einträgen (Spalte „Training“) mitändern
+    if ((state.model.exercises || []).some(e => (state.model.entries[e.id] || []).some(r => r.tr === t.name))) commitOps([{ t: 'renTr', from: t.name, to: name }]);
+    t.name = name; saveTrainings(); toast('Umbenannt');
+  } else if (kind === 'ex') {
+    const ex = exById(id); if (!ex || ex.name === name) return;
+    if (state.model.exercises.some(e => e.id !== id && e.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits eine Übung mit diesem Namen.');
+    pushOp({ t: 'updEx', id, patch: { name } }); toast('Umbenannt');
+  }
+}
+function finishRename(inp, save) {
+  if (!ui.rename) return;
+  const key = inp.dataset.renameIn, name = inp.value.trim();
+  ui.rename = null;
+  if (save && name) renameItem(key, name);
+  render();
+}
+document.addEventListener('keydown', e => {
+  const inp = e.target.closest?.('.rename-in'); if (!inp) return;
+  if (e.key === 'Enter') { e.preventDefault(); finishRename(inp, true); }
+  else if (e.key === 'Escape') finishRename(inp, false);
+});
+document.addEventListener('focusout', e => {
+  if (e.target.classList?.contains('rename-in')) finishRename(e.target, true);
+  else if (e.target.classList?.contains('desc-edit')) saveDesc(e.target);
+});
 const onBind = e => { const el = e.target; const b = el.dataset && el.dataset.bind; if (b && BIND[b]) BIND[b](el, e); };
 document.addEventListener('input', e => { if (e.target.type !== 'file') onBind(e); });
 document.addEventListener('change', e => {
@@ -1892,20 +1985,24 @@ document.addEventListener('change', e => {
 // Übungen im Training umsortieren: lange drücken, dann ziehen
 // =====================================================================
 const LONG_PRESS_MS = 350;
-const ITEM = '[data-sortable] > .swipe';
+// Übungen im Training, Sätze einer Übung (über die Kopfzeile) und Runden eines Supersatzes (über „Runde …“)
+const ITEM = '[data-sortable] > .swipe, [data-setsort] > .swipe, [data-setsort] > .round';
+const ROWS = ':scope > .swipe, :scope > .round';
 let drag = null;        // { row, list, rows, startX, startY, from, to, step, active, timer }
 let blockClick = false; // Klick nach dem Ziehen/Wischen nicht als „Öffnen“ werten
 function dragStart(target, x, y) {
   const row = target.closest(ITEM);
   if (!row || drag || target.closest('.swipe-del')) return;
+  if (row.parentElement.dataset.setsort && (target.closest('button, input') || !target.closest(row.classList.contains('round') ? '.round > h3' : '.set-head'))) return;
   drag = { row, list: row.parentElement, startX: x, startY: y, active: false };
   drag.timer = setTimeout(() => {
     const d = drag; if (!d) return;
     closeSwipe();
     d.active = true;
-    d.rows = [...d.list.querySelectorAll(':scope > .swipe')];
+    d.rows = [...d.list.querySelectorAll(ROWS)];
     d.from = d.to = d.rows.indexOf(row);
-    d.step = d.rows.length > 1 ? d.rows[1].getBoundingClientRect().top - d.rows[0].getBoundingClientRect().top : row.offsetHeight + 8;
+    const n = d.rows.length; // mittlerer Abstand (Sätze sind unterschiedlich hoch)
+    d.step = n > 1 ? (d.rows[n - 1].getBoundingClientRect().top - d.rows[0].getBoundingClientRect().top) / (n - 1) : row.offsetHeight + 8;
     row.classList.add('dragging'); d.list.classList.add('sorting');
     try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(15); } catch { /* egal */ }
   }, LONG_PRESS_MS);
@@ -1932,6 +2029,11 @@ function dragStop(e) {
   d.rows.forEach(r => { r.style.transform = ''; });
   d.row.classList.remove('dragging'); d.list.classList.remove('sorting');
   if (d.to === d.from) return;
+  if (d.list.dataset.setsort) { // Satz bzw. Runde verschieben
+    (d.list.dataset.setsort === 'sets' ? [cur] : curItems()).forEach(c => moveSet(c, d.from, d.to));
+    persistEntry(); rerenderSets(); refreshMaxUI();
+    return;
+  }
   const ids = d.rows.map(r => r.dataset.id);
   ids.splice(d.to, 0, ids.splice(d.from, 1)[0]);
   saveOrder(d.list.dataset.sortable, ids);
@@ -1997,7 +2099,8 @@ document.addEventListener('dragstart', e => { if (e.target.closest && e.target.c
 window.addEventListener('hashchange', () => {
   const { parts: p } = route();
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
-  ui.picker = false;
+  ui.picker = false; ui.descEdit = null;
+  if (ui.rename && !location.hash.includes(ui.rename.split(':')[1])) ui.rename = null;
   if (viewer) { viewer = null; renderViewer(); }
   window.scrollTo(0, 0);
   render();
