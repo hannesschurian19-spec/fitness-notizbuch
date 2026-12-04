@@ -15,12 +15,17 @@ const LS = {
   draft: 'fn_draft',         // laufendes Training
   dirty: 'fn_dirty',         // Änderungen seit dem letzten Export
   lastExport: 'fn_last_export',
+  feedback: 'fn_feedback',   // Feedback-Einträge
+  chart: 'fn_chart',         // gewähltes Diagramm (a/b)
 };
 
 const OV = 'Übungen';
 const TR_SHEET = 'Trainings';
+const FB_SHEET = 'Feedback';
+const SINGLE = 'Einzeln';    // Trainingsname für „Einzelne Übung erfassen“
 const OV_HEAD = ['ID', 'Name', 'Typ', 'Blatt', 'Foto', 'Erstellt', 'Wdh von', 'Wdh bis', 'Sätze'];
-const EX_HEAD = ['Datum', 'Uhrzeit', 'Satz', 'Gewicht', 'Wiederholungen'];
+const EX_HEAD = ['Datum', 'Uhrzeit', 'Satz', 'Gewicht', 'Wiederholungen', 'Training'];
+const FB_HEAD = ['Datum', 'Uhrzeit', 'Seite', 'Überschrift', 'Beschreibung'];
 const DATE_FMT = 'dd.mm.yyyy';
 
 // =====================================================================
@@ -142,7 +147,7 @@ function readEntries(ws) {
     const isMax = String(r[2] ?? '').trim().toLowerCase() === 'max';
     const set = isMax ? 'Max' : parseInt(r[2], 10);
     if (!isMax && !(set > 0)) continue;
-    out.push({ date, time: toTime(r[1]), set, weight: numOrNull(r[3]), reps: numOrNull(r[4]) });
+    out.push({ date, time: toTime(r[1]), set, weight: numOrNull(r[3]), reps: numOrNull(r[4]), tr: r[5] != null ? String(r[5]).trim() : '' });
   }
   return out;
 }
@@ -164,10 +169,10 @@ function entriesSheet(rows) {
   const sorted = [...rows].sort((a, b) =>
     (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')) ||
     (a.set === 'Max' ? -1 : b.set === 'Max' ? 1 : a.set - b.set));
-  const aoa = [EX_HEAD, ...sorted.map(r => [isoToSerial(r.date), r.time || '', r.set, r.weight ?? null, r.reps ?? null])];
+  const aoa = [EX_HEAD, ...sorted.map(r => [isoToSerial(r.date), r.time || '', r.set, r.weight ?? null, r.reps ?? null, r.tr || null])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   setDateFormat(ws, 0, sorted.length);
-  ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 6 }, { wch: 10 }, { wch: 15 }];
+  ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 6 }, { wch: 10 }, { wch: 15 }, { wch: 18 }];
   return ws;
 }
 
@@ -178,7 +183,7 @@ function sanitizeSheet(n) {
 function uniqueSheet(name, names, own) {
   const base = sanitizeSheet(name);
   const taken = new Set(names.filter(n => n !== own).map(n => n.toLowerCase()));
-  taken.add(OV.toLowerCase()); taken.add(TR_SHEET.toLowerCase());
+  taken.add(OV.toLowerCase()); taken.add(TR_SHEET.toLowerCase()); taken.add(FB_SHEET.toLowerCase());
   let s = base, i = 2;
   while (taken.has(s.toLowerCase())) { const suf = ` ${i++}`; s = base.slice(0, 31 - suf.length) + suf; }
   return s;
@@ -223,6 +228,23 @@ function applyOp(m, op, t) {
       if (t) t.sheets.add(ex.id);
       break;
     }
+    case 'setMax': { // Max-Zeile einer Einheit setzen (vorhandene am selben Zeitpunkt ersetzen)
+      if (!ex) break;
+      const list = (m.entries[ex.id] ||= []);
+      const r = list.find(x => x.set === 'Max' && x.date === op.date && (x.time || '') === (op.time || ''));
+      if (r) r.weight = op.weight;
+      else list.push({ date: op.date, time: op.time, set: 'Max', weight: op.weight, reps: null, tr: op.tr || '' });
+      if (t) t.sheets.add(ex.id);
+      break;
+    }
+    case 'renTr': { // Training umbenannt: Namen in allen Übungsblättern mitändern
+      for (const e of m.exercises) {
+        let hit = false;
+        for (const r of m.entries[e.id] || []) if (r.tr === op.from) { r.tr = op.to; hit = true; }
+        if (hit && t) t.sheets.add(e.id);
+      }
+      break;
+    }
   }
 }
 
@@ -253,7 +275,8 @@ const state = {
   model: { exercises: [], entries: {}, names: [] },
   trainings: [],
 };
-const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all' };
+const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all',
+  chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null };
 let form = null;     // Formularzustand (Übung/Training bearbeiten)
 let single = null;   // „Einzelne Übung erfassen“ (nur im Speicher)
 let cur = null;      // aktuell geöffnete Übung
@@ -286,22 +309,31 @@ const exById = id => state.model.exercises.find(e => e.id === id);
 const trById = id => state.trainings.find(t => t.id === id);
 const sortByName = list => [...list].sort((a, b) => a.name.localeCompare(b.name, 'de'));
 
-// Einheiten einer Übung (gruppiert nach Datum + Uhrzeit)
-function sessions(exId) {
+// Einheiten einer Übung (gruppiert nach Datum + Uhrzeit); tr = nur Sätze aus diesem Training
+function sessions(exId, tr = null) {
   const map = new Map();
   for (const r of state.model.entries[exId] || []) {
     const k = `${r.date} ${r.time || ''}`;
     let s = map.get(k);
-    if (!s) { s = { date: r.date, time: r.time || '', t: toTs(r.date, r.time), sets: [], max: null }; map.set(k, s); }
-    if (r.set === 'Max') s.max = r.weight; else s.sets.push(r);
+    if (!s) { s = { date: r.date, time: r.time || '', t: toTs(r.date, r.time), sets: [], max: null, tr: r.tr || '' }; map.set(k, s); }
+    if (r.set === 'Max') s.max = r.weight;
+    else if (tr == null || (r.tr || '') === tr) { s.sets.push(r); s.tr = r.tr || ''; }
   }
   const arr = [...map.values()].sort((a, b) => a.t - b.t);
   arr.forEach(s => s.sets.sort((a, b) => a.set - b.set));
   return arr;
 }
-// Zuletzt eingetragene Werte je Satznummer
-function lastSets(exId) {
-  const ss = sessions(exId).filter(s => s.sets.length);
+// Trainings, in denen eine Übung schon Einträge hat
+function exTrainings(exId) {
+  return [...new Set((state.model.entries[exId] || []).filter(r => r.set !== 'Max' && r.tr).map(r => r.tr))];
+}
+// Zuletzt eingetragene Werte je Satznummer – bevorzugt aus demselben Training
+function lastSets(exId, tr = null) {
+  if (tr) { const own = lastSetsOf(exId, tr); if (own.length) return own; }
+  return lastSetsOf(exId, null);
+}
+function lastSetsOf(exId, tr) {
+  const ss = sessions(exId, tr).filter(s => s.sets.length);
   if (!ss.length) return [];
   const n = Math.max(...ss[ss.length - 1].sets.map(r => r.set));
   const out = [];
@@ -316,6 +348,24 @@ function lastMax(exId) {
   const ss = sessions(exId).filter(s => s.max != null);
   return ss.length ? ss[ss.length - 1].max : null;
 }
+// Max-Gewicht nachziehen: liegt ein Satz über dem damals gültigen Max, wird das Max angehoben
+function maxFixOps() {
+  const ops = [];
+  for (const ex of state.model.exercises) {
+    if (ex.type !== 'weight') continue;
+    let curMax = null;
+    for (const s of sessions(ex.id)) {
+      if (s.max != null) curMax = s.max;
+      const best = s.sets.length ? Math.max(...s.sets.map(r => r.weight ?? 0)) : 0;
+      if (best > 0 && (curMax == null || best > curMax)) {
+        ops.push({ t: 'setMax', id: ex.id, date: s.date, time: s.time, weight: best, tr: s.tr });
+        curMax = best;
+      }
+    }
+  }
+  return ops;
+}
+function runMaxFix() { const ops = maxFixOps(); if (ops.length) commitOps(ops); return ops.length; }
 
 // =====================================================================
 // Speichern in OneDrive (Export) und Laden (Import) über das Teilen-Menü
@@ -324,14 +374,40 @@ function normalizeTrainings(list) {
   return (Array.isArray(list) ? list : []).map(t => ({
     id: String(t.id), name: String(t.name || 'Training'), desc: String(t.desc || ''),
     exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [],
+    sets: t.sets && typeof t.sets === 'object' ? { ...t.sets } : {}, // Satzanzahl je Übung in diesem Training
   }));
 }
 function trainingsSheet() {
-  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung'],
-    ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(id => exById(id)?.name).filter(Boolean).join(', '), t.desc || ''])];
+  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung', 'Sätze'],
+    ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(id => exById(id)?.name).filter(Boolean).join(', '), t.desc || '',
+      Object.entries(t.sets || {}).filter(([id, n]) => exById(id) && n > 0).map(([id, n]) => `${exById(id).name}=${n}`).join(', ')])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }];
+  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }];
   return ws;
+}
+// „Kniebeugen LH=4, Bankdrücken LH=3“ -> { exId: 4, ... }
+function parseSetList(s, exercises) {
+  const out = {};
+  for (const part of String(s ?? '').split(',')) {
+    const k = part.lastIndexOf('=');
+    if (k < 0) continue;
+    const ex = exercises.find(e => e.name.trim().toLowerCase() === part.slice(0, k).trim().toLowerCase());
+    const n = parseInt(part.slice(k + 1), 10);
+    if (ex && n > 0) out[ex.id] = n;
+  }
+  return out;
+}
+function feedbackSheet(list) {
+  const rows = [...list].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const ws = XLSX.utils.aoa_to_sheet([FB_HEAD, ...rows.map(f => [isoToSerial(f.date), f.time, f.page, f.title, f.text || ''])]);
+  setDateFormat(ws, 0, rows.length);
+  ws['!cols'] = [{ wch: 12 }, { wch: 8 }, { wch: 30 }, { wch: 30 }, { wch: 80 }];
+  return ws;
+}
+function dropSheet(wb, name) {
+  delete wb.Sheets[name];
+  wb.SheetNames = wb.SheetNames.filter(n => n !== name);
+  if (wb.Workbook?.Sheets) wb.Workbook.Sheets = wb.Workbook.Sheets.filter(s => s.name !== name);
 }
 // Muss synchron bis zum share()-Aufruf laufen, sonst blockiert iOS das Teilen-Menü
 function exportExcel() {
@@ -339,6 +415,11 @@ function exportExcel() {
   const wb = b64 ? XLSX.read(b64, { type: 'base64' }) : newWorkbook();
   if (!wb.SheetNames.includes(TR_SHEET)) wb.SheetNames.splice(1, 0, TR_SHEET);
   wb.Sheets[TR_SHEET] = trainingsSheet();
+  const fb = feedbackList();
+  if (fb.length) {
+    if (!wb.SheetNames.includes(FB_SHEET)) wb.SheetNames.splice(2, 0, FB_SHEET);
+    wb.Sheets[FB_SHEET] = feedbackSheet(fb);
+  }
   const ab = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
   const file = new File([ab], FILE_NAME, { type: XLSX_TYPE });
   const done = () => {
@@ -367,20 +448,27 @@ async function importExcel(file) {
   let trs = [];
   if (wb.Sheets[TR_SHEET]) {
     trs = XLSX.utils.sheet_to_json(wb.Sheets[TR_SHEET], { header: 1, raw: true, defval: null }).slice(1)
-      .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean), desc: String(r[4] ?? '') }));
+      .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean),
+        desc: String(r[4] ?? ''), sets: parseSetList(r[5], m.exercises) }));
+  }
+  let fbs = [];
+  if (wb.Sheets[FB_SHEET]) {
+    fbs = XLSX.utils.sheet_to_json(wb.Sheets[FB_SHEET], { header: 1, raw: true, defval: null }).slice(1)
+      .filter(r => r[3] != null && String(r[3]).trim())
+      .map(r => ({ id: uid(), date: toISODate(r[0]) || iso(new Date()), time: toTime(r[1]), page: String(r[2] ?? ''), title: String(r[3]).trim(), text: String(r[4] ?? '') }));
   }
   const entries = Object.values(m.entries).reduce((a, l) => a + l.length, 0);
-  if (!confirm(`Daten aus „${file.name}“ laden?\n\n${m.exercises.length} Übungen, ${trs.length} Trainings, ${entries} Einträge.\n\nDie aktuellen Daten auf diesem Handy werden dadurch ersetzt.`)) return;
-  delete wb.Sheets[TR_SHEET];
-  wb.SheetNames = wb.SheetNames.filter(n => n !== TR_SHEET);
-  if (wb.Workbook?.Sheets) wb.Workbook.Sheets = wb.Workbook.Sheets.filter(s => s.name !== TR_SHEET);
+  if (!confirm(`Daten aus „${file.name}“ laden?\n\n${m.exercises.length} Übungen, ${trs.length} Trainings, ${entries} Einträge${fbs.length ? `, ${fbs.length} Feedback` : ''}.\n\nDie aktuellen Daten auf diesem Handy werden dadurch ersetzt.`)) return;
+  dropSheet(wb, TR_SHEET); dropSheet(wb, FB_SHEET);
   localStorage.setItem(LS.wb, XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }));
   state.trainings = normalizeTrainings(trs);
   saveJSON(LS.trainings, state.trainings);
+  saveJSON(LS.feedback, fbs);
   localStorage.removeItem(LS.draft);
   localStorage.removeItem(LS.dirty);
   single = null;
   loadBase(); rebuildModel();
+  runMaxFix();
   toast('Daten geladen');
   if (location.hash && location.hash !== '#/') go('#/'); else render();
 }
@@ -393,8 +481,59 @@ function lastExportText() {
 function saveBadge() {
   const dirty = !!localStorage.getItem(LS.dirty);
   return dirty
-    ? '<button class="sync s-warn" data-act="export" title="Änderungen noch nicht in OneDrive gespeichert">⚠ Nicht gesichert</button>'
-    : '<button class="sync s-ok" data-act="export" title="Alles in OneDrive gespeichert">✓ Gesichert</button>';
+    ? '<button class="sync s-warn" data-act="export" title="Nicht gesichert – tippen, um in OneDrive zu speichern" aria-label="Nicht gesichert, in OneDrive speichern">✕</button>'
+    : '<button class="sync s-ok" data-act="export" title="Alles in OneDrive gesichert" aria-label="Gesichert">✓</button>';
+}
+
+// =====================================================================
+// Feedback (nur auf dem Handy, beim Export als Blatt „Feedback“ in der Excel)
+// =====================================================================
+let fbForm = null;
+const feedbackList = () => loadJSON(LS.feedback, []);
+function saveFeedback(list) { saveJSON(LS.feedback, list); markDirty(); }
+// Lesbarer Name der aktuellen Seite
+function pageLabel() {
+  const { parts: p } = route();
+  const exN = id => exById(id)?.name || '?', trN = id => trById(id)?.name || '?';
+  if (p[0] === 'tr' && p[1] === 'new') return 'Neues Training';
+  if (p[0] === 'tr' && p[2] === 'edit') return `Training bearbeiten „${trN(p[1])}“`;
+  if (p[0] === 'tr' && p[2] === 'ex') return `Übung „${exN(p[3])}“ (Training „${trN(p[1])}“)`;
+  if (p[0] === 'tr' && p[1]) return `Training „${trN(p[1])}“`;
+  if (p[0] === 'ex' && p[1] === 'new') return 'Neue Übung';
+  if (p[0] === 'ex' && p[2] === 'edit') return `Übung bearbeiten „${exN(p[1])}“`;
+  if (p[0] === 'ex' && p[1]) return `Übung „${exN(p[1])}“`;
+  return 'Startseite';
+}
+function viewFeedbackList() {
+  const list = feedbackList().sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  return `${header('Feedback', { back: ui.fbFrom?.hash || '#/', fb: false })}
+  <main>
+    <a class="btn add" href="#/fb/new">+ Feedback hinzufügen</a>
+    <div class="list fb-list">
+      ${list.map(f => swipeWrap(`<a class="row fb-row" href="#/fb/${f.id}"><span class="row-name fb-text"><b>${esc(f.title)}</b>
+        <small class="muted">${fmtDate(toTs(f.date, f.time))}, ${esc(f.time)} · ${esc(f.page)}</small></span><span class="chev">›</span></a>`, 'fb', `data-id="${f.id}"`)).join('')
+        || '<p class="empty">Noch kein Feedback. Neue Einträge landen beim Speichern in OneDrive im Blatt „Feedback“.</p>'}
+    </div>
+  </main>`;
+}
+function viewFeedbackEdit(id) {
+  const f = id ? feedbackList().find(x => x.id === id) : null;
+  if (id && !f) return notFound();
+  if (!fbForm || fbForm.key !== location.hash) {
+    fbForm = { key: location.hash, id, title: f?.title || '', text: f?.text || '', page: f?.page || ui.fbFrom?.page || 'Startseite' };
+  }
+  const when = f ? `${fmtDate(toTs(f.date, f.time))}, ${f.time}` : 'jetzt';
+  return `${header(id ? 'Feedback bearbeiten' : 'Neues Feedback', { back: '#/fb', fb: false })}
+  <main class="form">
+    <p class="muted fb-meta">Seite: <b>${esc(fbForm.page)}</b> · ${esc(when)}</p>
+    <label class="field"><span>Überschrift</span><input data-bind="fb" data-k="title" value="${esc(fbForm.title)}" placeholder="z. B. Satz-Knopf zu klein"></label>
+    <label class="field"><span>Beschreibung</span><textarea data-bind="fb" data-k="text" rows="6" placeholder="Was ist dir aufgefallen, was wünschst du dir?">${esc(fbForm.text)}</textarea></label>
+    <div class="actions">
+      <button class="btn primary" data-act="saveFb">Speichern</button>
+      <a class="btn" href="#/fb">Abbrechen</a>
+      ${id ? '<button class="btn danger-outline" data-act="delFb">Feedback löschen</button>' : ''}
+    </div>
+  </main>`;
 }
 function updateSaveBadge() { const b = $('.sync'); if (b) b.outerHTML = saveBadge(); }
 
@@ -568,19 +707,26 @@ document.addEventListener('keydown', e => {
 // =====================================================================
 // Eingabe-Logik einer Übung
 // =====================================================================
+// w/r = eingetragen, ok = „wie letztes Mal“, g = grauer Vorschlag (vom Satz darüber übernommen)
 const newSet = () => ({ w: null, r: null, ok: false });
-// Satzanzahl: zuletzt verwendete Anzahl (gespeichert in der Übung), sonst aus den Einträgen
-const defaultSetCount = ex => ex.sets > 0 ? ex.sets : Math.max(1, lastSets(ex.id).length);
-function newEntry(ex) { return { max: '', sets: Array.from({ length: defaultSetCount(ex) }, newSet) }; }
+// Name des Trainings, zu dem eine Eingabe gehört (null = Einzelerfassung)
+const entryTr = entry => entry?.trId ? (trById(entry.trId)?.name ?? null) : null;
+// Satzanzahl: im Training die dort zuletzt verwendete, sonst die der Übung, sonst aus den Einträgen
+function defaultSetCount(ex, trId) {
+  const n = trId ? trById(trId)?.sets?.[ex.id] : 0;
+  if (n > 0) return n;
+  return ex.sets > 0 ? ex.sets : Math.max(1, lastSets(ex.id, trId ? trById(trId)?.name : null).length);
+}
+function newEntry(ex, trId = null) { return { max: '', trId, sets: Array.from({ length: defaultSetCount(ex, trId) }, newSet) }; }
 function setCountOp(ex, entry) {
   const n = entry.sets.length;
   return n > 0 && n !== ex.sets ? { t: 'updEx', id: ex.id, patch: { sets: n } } : null;
 }
 
 function setInfo(ex, entry, i) {
-  const last = lastSets(ex.id);
-  const ph = last[i] ?? [...last].reverse().find(Boolean) ?? null;
+  const last = lastSets(ex.id, entryTr(entry));
   const s = entry.sets[i];
+  const ph = s.g ?? last[i] ?? [...last].reverse().find(Boolean) ?? null;
   const wTyped = parseNum(s.w);
   const changed = wTyped != null || s.r != null || s.ok;
   return {
@@ -591,26 +737,55 @@ function setInfo(ex, entry, i) {
     ghostR: s.r == null && !s.ok,
   };
 }
-function maxUsed(ex, entry) { return parseNum(entry.max) ?? lastMax(ex.id); }
+// Schwerstes Gewicht der geänderten Sätze dieser Eingabe
+function bestSetWeight(ex, entry) {
+  let best = null;
+  entry.sets.forEach((_, i) => { const inf = setInfo(ex, entry, i); if (inf.changed && inf.weight != null && (best == null || inf.weight > best)) best = inf.weight; });
+  return best;
+}
+// Max für „% vom Max“: eingetragen bzw. bisheriges – oder ein schwererer Satz von heute
+function maxUsed(ex, entry) {
+  const base = parseNum(entry.max) ?? lastMax(ex.id);
+  const best = bestSetWeight(ex, entry);
+  return best != null && (base == null || best > base) ? best : base;
+}
+function maxNote(ex, entry) {
+  const base = parseNum(entry.max) ?? lastMax(ex.id);
+  const best = bestSetWeight(ex, entry);
+  return best != null && (base == null || best > base) ? `Neues Max durch Satz: ${fmtNum(best)} kg (wird beim Speichern übernommen)` : '';
+}
+// Max-Feld und alle „% vom Max“ nach einer Eingabe aktualisieren
+function refreshMaxUI() {
+  if (!cur || cur.ex.type !== 'weight') return;
+  const mx = maxUsed(cur.ex, cur.entry);
+  const inp = $('input[data-bind=max]'); if (inp) inp.placeholder = mx != null ? fmtNum(mx) : '–';
+  const note = $('#maxnote'); if (note) note.textContent = maxNote(cur.ex, cur.entry);
+  cur.entry.sets.forEach((_, i) => { const p = $(`[data-pct="${i}"]`); if (p) p.textContent = pctText(cur.ex, cur.entry, setInfo(cur.ex, cur.entry, i).weight); });
+}
 function pctText(ex, entry, weight) {
   const m = maxUsed(ex, entry);
   return (weight != null && m > 0) ? `${Math.round(weight / m * 100)} % vom Max` : '– % vom Max';
 }
-function entryRows(ex, entry, date, time) {
+function entryRows(ex, entry, date, time, tr = '') {
   const rows = [], errors = [];
-  if (ex.type === 'weight') {
-    const m = parseNum(entry.max);
-    if (m != null) rows.push({ date, time, set: 'Max', weight: m, reps: null });
-  }
   entry.sets.forEach((s, i) => {
     const inf = setInfo(ex, entry, i);
     if (!inf.changed) return;
     if (ex.type === 'weight' && inf.weight == null) { errors.push(`${ex.name}: Satz ${i + 1} hat kein Gewicht`); return; }
-    rows.push({ date, time, set: i + 1, weight: ex.type === 'weight' ? inf.weight : null, reps: inf.reps });
+    rows.push({ date, time, set: i + 1, weight: ex.type === 'weight' ? inf.weight : null, reps: inf.reps, tr });
   });
-  return { rows, errors };
+  let newMax = null;
+  if (ex.type === 'weight') {
+    const typed = parseNum(entry.max);
+    const best = rows.length ? Math.max(...rows.map(r => r.weight ?? 0)) : null;
+    const base = typed ?? lastMax(ex.id);
+    if (best != null && (base == null || best > base)) newMax = best;          // Satz schwerer als Max: Max anheben
+    const m = newMax ?? typed;
+    if (m != null) rows.unshift({ date, time, set: 'Max', weight: m, reps: null, tr });
+  }
+  return { rows, errors, newMax };
 }
-const entryChanged = (ex, entry) => !!entry && entryRows(ex, entry, '', '').rows.length + entryRows(ex, entry, '', '').errors.length > 0;
+const entryChanged = (ex, entry) => { if (!entry) return false; const r = entryRows(ex, entry, '', ''); return r.rows.length + r.errors.length > 0; };
 
 // =====================================================================
 // Routing & Rendering
@@ -635,26 +810,35 @@ function render() {
   else if (p[0] === 'ex' && p[1] === 'new') html = viewExerciseEdit(null, q);
   else if (p[0] === 'ex' && p[2] === 'edit') html = viewExerciseEdit(p[1], q);
   else if (p[0] === 'ex' && p[1]) html = viewExercise(p[1], null);
+  else if (p[0] === 'fb' && p[1] === 'new') html = viewFeedbackEdit(null);
+  else if (p[0] === 'fb' && p[1]) html = viewFeedbackEdit(p[1]);
+  else if (p[0] === 'fb') html = viewFeedbackList();
   else html = viewHome();
+  if (p[0] !== 'fb' || !p[1]) fbForm = null;
   if (!/^(tr|ex)$/.test(p[0]) || !/edit|new/.test(p.join('/'))) {
     // neue Übung nicht gespeichert: deren Fotos/Videos wieder verwerfen
     if (form && form.kind === 'ex' && !form.id && form.newId && !exById(form.newId)) discardGallery(form.newId);
     form = null;
   }
+  openSwipe = null; sw = null;
   app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
 
-function header(title, { back, right = '' } = {}) {
+function header(title, { back, right = '', fb = true } = {}) {
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
-    <h1>${esc(title)}</h1>${right}${saveBadge()}
+    <h1>${esc(title)}</h1>${right}
+    <span class="hbtns">${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben">💬</button>' : ''}${saveBadge()}</span>
   </header>`;
 }
 const thumb = ex => `<span class="thumb" ${ex.photo ? `data-photo="${esc(ex.photo)}"` : ''}><span>${esc((ex.name[0] || '?').toUpperCase())}</span></span>`;
 const exRow = (ex, href, right = '') =>
   `<a class="row" href="${href}">${thumb(ex)}<span class="row-name">${esc(ex.name)}${ex.type === 'bw' ? '<small class="tag">Körpergewicht</small>' : ''}</span>${right}<span class="chev">›</span></a>`;
+// Element mit „nach links wischen → Löschen“ (handle = nur aus diesem Bereich wischbar)
+const swipeWrap = (inner, kind, attrs = '', handle = '', label = 'Löschen') =>
+  `<div class="swipe" data-kind="${kind}" ${attrs}${handle ? ` data-handle="${handle}"` : ''}><button class="swipe-del" data-act="swipeDel" tabindex="-1">${label}</button>${inner}</div>`;
 const notFound = () => `${header('Nicht gefunden', { back: '#/' })}<main><p class="empty">Dieser Eintrag existiert nicht mehr.</p></main>`;
 
 // ---------- Nach dem Training: in OneDrive speichern?
@@ -673,7 +857,7 @@ function homeExList() {
   const q = ui.homeSearch.trim().toLowerCase();
   const list = sortByName(state.model.exercises).filter(e => e.name.toLowerCase().includes(q));
   if (!list.length) return `<p class="empty">${state.model.exercises.length ? 'Keine Übung gefunden.' : 'Noch keine Übungen.'}</p>`;
-  return list.map(ex => exRow(ex, `#/ex/${ex.id}`)).join('');
+  return list.map(ex => swipeWrap(exRow(ex, `#/ex/${ex.id}`), 'ex', `data-id="${ex.id}"`)).join('');
 }
 function viewHome() {
   const d = draft();
@@ -685,7 +869,7 @@ function viewHome() {
       <h2>Trainings</h2>
       ${state.trainings.map(t => {
         const n = t.exercises.filter(exById).length;
-        return `<a class="card" href="#/tr/${t.id}"><span class="card-title">${esc(t.name)}</span><span class="muted">${n} ${n === 1 ? 'Übung' : 'Übungen'}</span></a>`;
+        return swipeWrap(`<a class="card" href="#/tr/${t.id}"><span class="card-title">${esc(t.name)}</span><span class="muted">${n} ${n === 1 ? 'Übung' : 'Übungen'}</span></a>`, 'tr', `data-id="${t.id}"`);
       }).join('') || '<p class="empty">Noch keine Trainings.</p>'}
       <a class="btn add" href="#/tr/new">+ Training hinzufügen</a>
     </section>
@@ -711,7 +895,7 @@ function sessionExIds(t, d) {
   const ids = [...t.exercises];
   const running = d && d.trainingId === t.id;
   if (running) d.added.forEach(x => { if (!ids.includes(x)) ids.push(x); });
-  const list = ids.filter(exById);
+  const list = ids.filter(id => exById(id) && !(running && (d.removed || []).includes(id)));
   // im laufenden Training gilt die dort sortierte Reihenfolge (inkl. neu hinzugefügter Übungen)
   if (!running || !d.order) return list;
   const pos = id => { const k = d.order.indexOf(id); return k < 0 ? 1e9 : k; };
@@ -738,8 +922,7 @@ function viewTraining(id) {
     const ex = exById(exId);
     const done = running && entryChanged(ex, d.ex[exId]);
     const extra = running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '';
-    return exRow(ex, `#/tr/${id}/ex/${exId}`, `${extra}${done ? '<span class="check" title="bearbeitet">✓</span>' : ''}`)
-      .replace('<a class="row"', `<a class="row" data-id="${exId}"`);
+    return swipeWrap(exRow(ex, `#/tr/${id}/ex/${exId}`, `${extra}${done ? '<span class="check" title="bearbeitet">✓</span>' : ''}`), 'trex', `data-id="${exId}"`, '', 'Entfernen');
   }).join('') || '<p class="empty">Diesem Training sind noch keine Übungen zugeordnet.</p>';
   let actions;
   if (running) {
@@ -862,10 +1045,9 @@ function viewExerciseEdit(id, q) {
 function setCard(ex, entry, i, editable) {
   const s = entry.sets[i];
   const inf = setInfo(ex, entry, i);
-  return `<div class="set" data-i="${i}">
+  const card = `<div class="set" data-i="${i}">
     <div class="set-head"><strong>Satz ${i + 1}</strong>
       ${editable && inf.ph ? `<button class="chip ${s.ok ? 'on' : ''}" data-act="same" data-i="${i}">${s.ok ? '✓ ' : ''}wie letztes Mal</button>` : ''}
-      ${editable ? `<button class="icon-btn small" data-act="delSet" data-i="${i}" aria-label="Satz ${i + 1} entfernen">✕</button>` : ''}
     </div>
     ${ex.type === 'weight' ? `<div class="weight-row">
       <label class="field inline"><span>Gewicht (kg)</span>
@@ -882,6 +1064,8 @@ function setCard(ex, entry, i, editable) {
     <input type="range" min="${ex.rmin}" max="${ex.rmax}" step="1" value="${inf.reps}" class="${inf.ghostR ? 'ghost' : ''}" data-bind="r" data-i="${i}" ${editable ? '' : 'disabled'} aria-label="Wiederholungen Satz ${i + 1}">
     <div class="range-scale"><span>${ex.rmin}</span><span>${ex.rmax}</span></div>
   </div>`;
+  // Löschen per Wischen über die Kopfzeile (der Regler darunter wird selbst seitlich gezogen)
+  return editable ? swipeWrap(card, 'set', `data-i="${i}"`, '.set-head') : card;
 }
 const setsHTML = () => cur.entry.sets.map((_, i) => setCard(cur.ex, cur.entry, i, cur.mode !== 'view')).join('')
   || '<p class="empty">Keine Sätze.</p>';
@@ -893,18 +1077,23 @@ function viewExercise(exId, trId) {
   let mode = 'view', entry;
   if (trId && d && d.trainingId === trId) {
     mode = 'training';
-    if (!d.ex[exId]) { d.ex[exId] = newEntry(ex); saveDraft(d); }
+    if (!d.ex[exId]) { d.ex[exId] = newEntry(ex, trId); saveDraft(d); }
     entry = d.ex[exId];
+    if (!entry.trId) entry.trId = trId;
   } else if (!trId && single && single.exId === exId) {
     mode = 'single'; entry = single.entry;
   } else {
-    entry = newEntry(ex);
+    entry = newEntry(ex, trId);
   }
   cur = { ex, entry, mode, trId };
   const editable = mode !== 'view';
   const back = trId ? `#/tr/${trId}` : '#/';
   const editHref = `#/ex/${exId}/edit?back=${encodeURIComponent(location.hash)}`;
-  const lm = lastMax(exId);
+  const mx = maxUsed(ex, entry);
+  // Diagramm-Filter: aus einem Training geöffnet = dieses Training, sonst „Alle“
+  if (ui.chartKey !== location.hash) { ui.chartKey = location.hash; ui.chartTr = trId ? (trById(trId)?.name ?? '') : ''; }
+  const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...exTrainings(exId)])];
+  const chartNames = ex.type === 'weight' ? ['Gewichtsverlauf', 'Gesamtgewicht'] : ['Max. Wiederholungen', 'Summe Wiederholungen'];
   afterRender.push(drawCharts);
   return `${header(ex.name, { back, right: `<a class="icon-btn edit" href="${editHref}" aria-label="Bearbeiten" title="Bearbeiten">✎</a>` })}
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
@@ -913,7 +1102,8 @@ function viewExercise(exId, trId) {
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
     ${ex.type === 'weight' ? `<div class="max-row card-flat">
       <label class="field inline"><span>Max-Gewicht (kg)</span>
-        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${lm != null ? fmtNum(lm) : '–'}" ${editable ? '' : 'disabled'}></label>
+        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}" ${editable ? '' : 'disabled'}></label>
+      <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
     </div>` : ''}
     <div id="sets">${setsHTML()}</div>
     ${editable ? `<div class="set-btns">
@@ -927,12 +1117,17 @@ function viewExercise(exId, trId) {
       ${mode === 'training' ? `<a class="btn primary" href="${back}">Zurück zum Training</a>` : ''}
     </div>
     <section class="charts">
-      <div class="ranges" role="group" aria-label="Zeitraum">
+      <div class="ranges time" role="group" aria-label="Zeitraum">
         ${[['3m', '3 Monate'], ['6m', '6 Monate'], ['1y', '1 Jahr'], ['2y', '2 Jahre'], ['all', 'Gesamt']]
           .map(([k, l]) => `<button class="chip ${ui.range === k ? 'on' : ''}" data-act="range" data-r="${k}">${l}</button>`).join('')}
       </div>
+      <div class="seg-switch" role="group" aria-label="Diagramm">
+        ${['a', 'b'].map((k, i) => `<button class="${ui.chart === k ? 'on' : ''}" data-act="chartSwitch" data-c="${k}">${chartNames[i]}</button>`).join('')}
+      </div>
+      ${trNames.length ? `<div class="ranges tr-filter" role="group" aria-label="Training">
+        ${['', ...trNames].map(n => `<button class="chip ${ui.chartTr === n ? 'on' : ''}" data-act="chartTr" data-n="${esc(n)}">${n ? esc(n) : 'Alle Trainings'}</button>`).join('')}
+      </div>` : ''}
       <div class="chart" id="chart1"></div>
-      <div class="chart" id="chart2"></div>
     </section>
     ${galSection(exId)}
   </main>`;
@@ -964,8 +1159,9 @@ function rangeFrom(ex, allPts) {
   if (months) { const d = new Date(); d.setMonth(d.getMonth() - months); return d.getTime(); }
   return Math.min(toTs(ex.created), ...allPts.map(p => p.t), now - 864e5);
 }
-function chartData(ex) {
-  const ss = sessions(ex.id), withSets = ss.filter(s => s.sets.length);
+// tr = nur Sätze aus diesem Training (das Max-Gewicht gilt immer über alle Trainings)
+function chartData(ex, tr = '') {
+  const ss = sessions(ex.id), withSets = sessions(ex.id, tr || null).filter(s => s.sets.length);
   if (ex.type === 'weight') {
     return [
       { title: 'Gewichtsverlauf', unit: 'kg', series: [
@@ -988,10 +1184,11 @@ function chartData(ex) {
 }
 function drawCharts() {
   if (!cur) return;
-  const charts = chartData(cur.ex);
+  const charts = chartData(cur.ex, ui.chartTr);
   const all = charts.flatMap(c => c.series.flatMap(s => s.points));
   const from = rangeFrom(cur.ex, all), to = Date.now();
-  charts.forEach((c, i) => { const el = $(`#chart${i + 1}`); if (el) drawChart(el, c, from, to); });
+  const el = $('#chart1');
+  if (el) drawChart(el, charts[ui.chart === 'b' ? 1 : 0], from, to);
 }
 function niceTicks(max) {
   const raw = max / 4, mag = 10 ** Math.floor(Math.log10(raw));
@@ -1090,17 +1287,22 @@ const ACTIONS = {
     const d = draft(); if (!d) return;
     const t = trById(d.trainingId);
     const now = new Date(), date = iso(now), time = hhmm(now);
-    const ops = [], errs = [];
-    let rowOps = 0;
+    const ops = [], errs = [], maxes = [];
+    const trName = t?.name || 'Training';
+    let rowOps = 0, setsChanged = false;
     for (const [exId, entry] of Object.entries(d.ex)) {
       const ex = exById(exId); if (!ex) continue;
-      const { rows, errors } = entryRows(ex, entry, date, time);
+      if ((d.removed || []).includes(exId)) continue;
+      const { rows, errors, newMax } = entryRows(ex, entry, date, time, trName);
       errs.push(...errors);
       if (rows.length) { ops.push({ t: 'rows', id: exId, rows }); rowOps++; }
-      const so = setCountOp(ex, entry); if (so) ops.push(so);
+      if (newMax != null) maxes.push(`${ex.name} ${fmtNum(newMax)} kg`);
+      // Satzanzahl für dieses Training merken
+      if (t && entry.sets.length > 0 && t.sets[exId] !== entry.sets.length) { t.sets[exId] = entry.sets.length; setsChanged = true; }
     }
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
     if (!rowOps && !confirm('Es wurden keine Werte geändert. Training trotzdem beenden?')) return;
+    if (setsChanged) saveTrainings();
     const added = d.added.filter(x => t && !t.exercises.includes(x) && exById(x));
     if (added.length && confirm(`Neu hinzugefügte Übungen dauerhaft ins Training „${t.name}“ übernehmen?\n\n${added.map(x => '• ' + exById(x).name).join('\n')}`)) {
       t.exercises.push(...added);
@@ -1110,7 +1312,7 @@ const ACTIONS = {
     }
     localStorage.removeItem(LS.draft);
     if (ops.length) commitOps(ops);
-    toast(rowOps ? 'Training gespeichert' : 'Training beendet');
+    toast(maxes.length ? `Neues Max: ${maxes.join(', ')}` : rowOps ? 'Training gespeichert' : 'Training beendet');
     ui.exportPrompt = !!localStorage.getItem(LS.dirty);
     go('#/');
   },
@@ -1119,38 +1321,54 @@ const ACTIONS = {
   closePickerNav(el) { ui.picker = false; go(el.getAttribute('href').slice(1)); },
   pick(el) {
     const d = draft(); if (!d) return;
-    if (!d.added.includes(el.dataset.id)) d.added.push(el.dataset.id);
+    const id = el.dataset.id;
+    if ((d.removed || []).includes(id)) d.removed = d.removed.filter(x => x !== id);
+    else if (!d.added.includes(id)) d.added.push(id);
     saveDraft(d); ui.picker = false; render();
   },
 
-  // Sätze
-  addSet() { cur.entry.sets.push(newSet()); persistEntry(); rerenderSets(); },
-  delSet(el) { cur.entry.sets.splice(+el.dataset.i, 1); persistEntry(); rerenderSets(); },
-  delLastSet() { if (cur.entry.sets.length > 1) { cur.entry.sets.pop(); persistEntry(); rerenderSets(); } },
+  // Sätze: ein neuer Satz übernimmt die Werte des Satzes darüber (fest bleibt fest, grau bleibt grau)
+  addSet() {
+    const sets = cur.entry.sets, n = sets.length;
+    const s = newSet();
+    if (n) {
+      const inf = setInfo(cur.ex, cur.entry, n - 1);
+      const vals = { weight: inf.weight, reps: inf.reps };
+      if (inf.changed) { s.w = cur.ex.type === 'weight' && vals.weight != null ? fmtNum(vals.weight) : null; s.r = vals.reps; }
+      else s.g = vals;
+    }
+    sets.push(s); persistEntry(); rerenderSets(); refreshMaxUI();
+  },
+  delLastSet() { if (cur.entry.sets.length > 1) { cur.entry.sets.pop(); persistEntry(); rerenderSets(); refreshMaxUI(); } },
+  chartSwitch(el) {
+    ui.chart = el.dataset.c; localStorage.setItem(LS.chart, ui.chart);
+    $$('.seg-switch button').forEach(b => b.classList.toggle('on', b === el)); drawCharts();
+  },
+  chartTr(el) { ui.chartTr = el.dataset.n; $$('.tr-filter .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
   same(el) {
     const s = cur.entry.sets[+el.dataset.i];
     s.ok = !s.ok; if (s.ok) { s.w = null; s.r = null; }
-    persistEntry(); rerenderSets();
+    persistEntry(); rerenderSets(); refreshMaxUI();
   },
   rep(el) {
     const i = +el.dataset.i, s = cur.entry.sets[i], inf = setInfo(cur.ex, cur.entry, i);
     s.r = Math.min(cur.ex.rmax, Math.max(cur.ex.rmin, inf.reps + +el.dataset.d));
-    s.ok = false; persistEntry(); updateSetUI(i);
+    s.ok = false; persistEntry(); updateSetUI(i); refreshMaxUI();
   },
-  range(el) { ui.range = el.dataset.r; $$('.ranges .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
+  range(el) { ui.range = el.dataset.r; $$('.ranges.time .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
 
   // Einzelne Übung
   startSingle() { single = { exId: cur.ex.id, entry: newEntry(cur.ex) }; render(); },
   cancelSingle() { single = null; render(); },
   saveSingle() {
     const now = new Date();
-    const { rows, errors } = entryRows(cur.ex, single.entry, iso(now), hhmm(now));
+    const { rows, errors, newMax } = entryRows(cur.ex, single.entry, iso(now), hhmm(now), SINGLE);
     if (errors.length) { alert('Bitte prüfen:\n\n' + errors.join('\n')); return; }
     const so = setCountOp(cur.ex, single.entry);
     single = null;
     const ops = [...(rows.length ? [{ t: 'rows', id: cur.ex.id, rows }] : []), ...(so ? [so] : [])];
     if (ops.length) commitOps(ops);
-    toast(rows.length ? 'Gespeichert' : 'Keine Werte geändert – nichts eingetragen');
+    toast(newMax != null ? `Gespeichert · Neues Max: ${fmtNum(newMax)} kg` : rows.length ? 'Gespeichert' : 'Keine Werte geändert – nichts eingetragen');
     render();
   },
 
@@ -1185,19 +1403,47 @@ const ACTIONS = {
     if (location.hash === target) render(); else go(target);
   },
   delEx() {
-    const ex = exById(form.id);
-    if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen sowie alle Fotos und Videos werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return;
-    discardGallery(ex.id);
-    if (ex.photo) forgetMedia(ex.photo);
-    pushOp({ t: 'delEx', id: ex.id });
-    let changed = false;
-    for (const t of state.trainings) if (t.exercises.includes(ex.id)) { t.exercises = t.exercises.filter(x => x !== ex.id); changed = true; }
-    if (changed) saveTrainings();
-    const d = draft();
-    if (d) { d.added = d.added.filter(x => x !== ex.id); delete d.ex[ex.id]; saveDraft(d); }
+    if (!deleteExercise(exById(form.id))) return;
     form = null;
-    toast('Übung gelöscht');
     go('#/');
+  },
+
+  // Löschen per Wischen
+  swipeDel(el) {
+    const w = el.closest('.swipe'); if (!w) return;
+    const { kind, id } = w.dataset;
+    closeSwipe();
+    if (kind === 'fb') { saveFeedback(feedbackList().filter(f => f.id !== id)); toast('Feedback gelöscht'); render(); }
+    else if (kind === 'tr') { if (deleteTraining(trById(id))) render(); }
+    else if (kind === 'ex') { if (deleteExercise(exById(id))) render(); }
+    else if (kind === 'trex') removeFromTraining(w.closest('[data-sortable]').dataset.sortable, id);
+    else if (kind === 'set') {
+      if (cur.entry.sets.length <= 1) { toast('Mindestens ein Satz bleibt'); return; }
+      cur.entry.sets.splice(+w.dataset.i, 1); persistEntry(); rerenderSets(); refreshMaxUI();
+    }
+  },
+
+  // Feedback
+  openFb() {
+    if (route().parts[0] !== 'fb') ui.fbFrom = { hash: location.hash || '#/', page: pageLabel() };
+    go('#/fb');
+  },
+  saveFb() {
+    const title = (fbForm.title || '').trim();
+    if (!title) return alert('Bitte eine Überschrift eingeben.');
+    const list = feedbackList();
+    const f = fbForm.id && list.find(x => x.id === fbForm.id);
+    if (f) { f.title = title; f.text = (fbForm.text || '').trim(); }
+    else { const now = new Date(); list.push({ id: uid(), date: iso(now), time: hhmm(now), page: fbForm.page, title, text: (fbForm.text || '').trim() }); }
+    saveFeedback(list);
+    fbForm = null;
+    toast('Feedback gespeichert');
+    go('#/fb');
+  },
+  delFb() {
+    if (!confirm('Dieses Feedback löschen?')) return;
+    saveFeedback(feedbackList().filter(f => f.id !== fbForm.id));
+    fbForm = null; toast('Feedback gelöscht'); go('#/fb');
   },
 
   // Galerie
@@ -1233,26 +1479,73 @@ const ACTIONS = {
   saveTr() {
     const name = form.name.trim();
     if (!name) return alert('Bitte einen Namen eingeben.');
+    if (name.toLowerCase() === SINGLE.toLowerCase()) return alert(`„${SINGLE}“ ist für einzeln erfasste Übungen reserviert. Bitte einen anderen Namen wählen.`);
+    if (state.trainings.some(t => t.id !== form.id && t.name.trim().toLowerCase() === name.toLowerCase())) return alert('Es gibt bereits ein Training mit diesem Namen.');
     let id = form.id;
     const desc = (form.desc || '').trim();
-    if (id) { const t = trById(id); t.name = name; t.desc = desc; t.exercises = [...form.exercises]; }
-    else { id = uid(); state.trainings.push({ id, name, desc, exercises: [...form.exercises] }); }
+    if (id) {
+      const t = trById(id);
+      // umbenannt: Namen in den bisherigen Einträgen (Spalte „Training“) mitändern
+      if (t.name !== name) commitOps([{ t: 'renTr', from: t.name, to: name }]);
+      t.name = name; t.desc = desc; t.exercises = [...form.exercises];
+    }
+    else { id = uid(); state.trainings.push({ id, name, desc, exercises: [...form.exercises], sets: {} }); }
     saveTrainings();
     form = null;
     toast('Training gespeichert');
     go(`#/tr/${id}`);
   },
   delTr() {
-    const t = trById(form.id);
-    if (draft()?.trainingId === t.id) return alert('Dieses Training läuft gerade. Bitte erst beenden oder abbrechen.');
-    if (!confirm(`Training „${t.name}“ löschen?\n\nDie Übungen und ihre Daten bleiben erhalten.`)) return;
-    state.trainings = state.trainings.filter(x => x !== t);
-    saveTrainings();
+    if (!deleteTraining(trById(form.id))) return;
     form = null;
-    toast('Training gelöscht');
     go('#/');
   },
 };
+
+function deleteExercise(ex) {
+  if (!ex) return false;
+  if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen sowie alle Fotos und Videos werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return false;
+  discardGallery(ex.id);
+  if (ex.photo) forgetMedia(ex.photo);
+  pushOp({ t: 'delEx', id: ex.id });
+  let changed = false;
+  for (const t of state.trainings) {
+    if (t.exercises.includes(ex.id)) { t.exercises = t.exercises.filter(x => x !== ex.id); changed = true; }
+    if (t.sets?.[ex.id]) { delete t.sets[ex.id]; changed = true; }
+  }
+  if (changed) saveTrainings();
+  const d = draft();
+  if (d) { d.added = d.added.filter(x => x !== ex.id); delete d.ex[ex.id]; saveDraft(d); }
+  toast('Übung gelöscht');
+  return true;
+}
+function deleteTraining(t) {
+  if (!t) return false;
+  if (draft()?.trainingId === t.id) { alert('Dieses Training läuft gerade. Bitte erst beenden oder abbrechen.'); return false; }
+  if (!confirm(`Training „${t.name}“ löschen?\n\nDie Übungen und ihre Daten bleiben erhalten.`)) return false;
+  state.trainings = state.trainings.filter(x => x !== t);
+  saveTrainings();
+  toast('Training gelöscht');
+  return true;
+}
+// Übung aus einem Training nehmen (die Übung selbst bleibt). Im laufenden Training nur für diese Einheit.
+function removeFromTraining(trId, exId) {
+  const t = trById(trId), d = draft(), ex = exById(exId);
+  if (!t || !ex) return;
+  if (d && d.trainingId === trId) {
+    if (entryChanged(ex, d.ex[exId]) && !confirm(`„${ex.name}“ aus diesem Training nehmen? Die eingetragenen Werte werden verworfen.`)) return;
+    delete d.ex[exId];
+    if (d.added.includes(exId)) d.added = d.added.filter(x => x !== exId);
+    else d.removed = [...new Set([...(d.removed || []), exId])];
+    saveDraft(d);
+    toast(`„${ex.name}“ für dieses Training entfernt`);
+  } else {
+    t.exercises = t.exercises.filter(x => x !== exId);
+    saveTrainings();
+    toast(`„${ex.name}“ aus „${t.name}“ entfernt`);
+  }
+  render();
+}
 
 const BIND = {
   homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
@@ -1276,9 +1569,10 @@ const BIND = {
     toast(files.length > 1 ? `${files.length} Dateien hinzugefügt` : 'Hinzugefügt');
     render();
   },
-  w(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.w = el.value; s.ok = false; persistEntry(); updateSetUI(i); },
-  r(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.r = +el.value; s.ok = false; persistEntry(); updateSetUI(i); },
-  max(el) { cur.entry.max = el.value; persistEntry(); cur.entry.sets.forEach((_, i) => updateSetUI(i)); },
+  w(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.w = el.value; s.ok = false; persistEntry(); updateSetUI(i); refreshMaxUI(); },
+  r(el) { const i = +el.dataset.i; const s = cur.entry.sets[i]; s.r = +el.value; s.ok = false; persistEntry(); updateSetUI(i); refreshMaxUI(); },
+  max(el) { cur.entry.max = el.value; persistEntry(); cur.entry.sets.forEach((_, i) => updateSetUI(i)); refreshMaxUI(); },
+  fb(el) { fbForm[el.dataset.k] = el.value; },
 };
 
 document.addEventListener('click', e => {
@@ -1300,25 +1594,27 @@ document.addEventListener('change', e => {
 // Übungen im Training umsortieren: lange drücken, dann ziehen
 // =====================================================================
 const LONG_PRESS_MS = 350;
-let drag = null;        // { row, list, rows, startY, from, to, step, active, timer }
-let blockClick = false; // Klick nach dem Ziehen nicht als „Öffnen“ werten
-function dragStart(target, y) {
-  const row = target.closest('[data-sortable] > .row');
-  if (!row || drag) return;
-  drag = { row, list: row.parentElement, startY: y, active: false };
+const ITEM = '[data-sortable] > .swipe';
+let drag = null;        // { row, list, rows, startX, startY, from, to, step, active, timer }
+let blockClick = false; // Klick nach dem Ziehen/Wischen nicht als „Öffnen“ werten
+function dragStart(target, x, y) {
+  const row = target.closest(ITEM);
+  if (!row || drag || target.closest('.swipe-del')) return;
+  drag = { row, list: row.parentElement, startX: x, startY: y, active: false };
   drag.timer = setTimeout(() => {
     const d = drag; if (!d) return;
+    closeSwipe();
     d.active = true;
-    d.rows = [...d.list.querySelectorAll(':scope > .row')];
+    d.rows = [...d.list.querySelectorAll(':scope > .swipe')];
     d.from = d.to = d.rows.indexOf(row);
     d.step = d.rows.length > 1 ? d.rows[1].getBoundingClientRect().top - d.rows[0].getBoundingClientRect().top : row.offsetHeight + 8;
     row.classList.add('dragging'); d.list.classList.add('sorting');
-    if (navigator.vibrate) navigator.vibrate(15);
+    try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(15); } catch { /* egal */ }
   }, LONG_PRESS_MS);
 }
-function dragMove(e, y) {
+function dragMove(e, x, y) {
   const d = drag; if (!d) return;
-  if (!d.active) { if (Math.abs(y - d.startY) > 8) dragStop(); return; } // Scrollen statt Ziehen
+  if (!d.active) { if (Math.abs(y - d.startY) > 8 || Math.abs(x - d.startX) > 8) dragStop(); return; } // Scrollen/Wischen statt Ziehen
   e.preventDefault();
   const dy = y - d.startY;
   d.row.style.transform = `translateY(${dy}px)`;
@@ -1343,15 +1639,61 @@ function dragStop(e) {
   saveOrder(d.list.dataset.sortable, ids);
   render();
 }
-document.addEventListener('touchstart', e => { if (e.touches.length === 1) dragStart(e.target, e.touches[0].clientY); else dragStop(); }, { passive: true });
-document.addEventListener('touchmove', e => dragMove(e, e.touches[0].clientY), { passive: false });
-document.addEventListener('touchend', dragStop, { passive: false });
-document.addEventListener('touchcancel', () => dragStop());
-document.addEventListener('mousedown', e => { if (e.button === 0) dragStart(e.target, e.clientY); });
-document.addEventListener('mousemove', e => dragMove(e, e.clientY));
-document.addEventListener('mouseup', dragStop);
-document.addEventListener('click', e => { if (blockClick) { e.preventDefault(); e.stopPropagation(); blockClick = false; } }, true);
-document.addEventListener('contextmenu', e => { if (e.target.closest('[data-sortable] > .row')) e.preventDefault(); });
+// ---------- Nach links wischen → „Löschen“-Knopf
+const SWIPE_W = 96;
+let sw = null;          // laufende Wischgeste
+let openSwipe = null;   // aktuell aufgeklapptes Element
+const swipeContent = w => w.querySelector(':scope > :not(.swipe-del)');
+function closeSwipe(except) {
+  if (!openSwipe || openSwipe === except) return;
+  const c = swipeContent(openSwipe); if (c) c.style.transform = '';
+  openSwipe.classList.remove('open'); openSwipe = null;
+}
+function swipeStart(target, x, y) {
+  sw = null;
+  if (target.closest('.swipe-del')) return;
+  const w = target.closest('.swipe');
+  if (!w || (w.dataset.handle && !target.closest(w.dataset.handle))) return;
+  sw = { w, c: swipeContent(w), startX: x, startY: y, base: w === openSwipe ? -SWIPE_W : 0, dx: 0, mode: null };
+}
+function swipeMove(e, x, y) {
+  const s = sw; if (!s || drag?.active) return;
+  const dx = x - s.startX, dy = y - s.startY;
+  if (!s.mode) {
+    if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) { s.mode = 'h'; closeSwipe(s.w); s.w.classList.add('swiping'); }
+    else if (Math.abs(dy) > 10) { sw = null; return; }
+    else return;
+  }
+  if (e.cancelable) e.preventDefault();
+  s.dx = Math.min(0, Math.max(-SWIPE_W * 1.5, s.base + dx));
+  s.c.style.transform = `translateX(${s.dx}px)`;
+}
+function swipeEnd(e) {
+  const s = sw; sw = null;
+  if (!s || s.mode !== 'h') return;
+  if (e && e.cancelable) e.preventDefault();
+  blockClick = true; setTimeout(() => { blockClick = false; }, 400);
+  s.w.classList.remove('swiping');
+  if (s.dx < -SWIPE_W / 2) { s.c.style.transform = `translateX(${-SWIPE_W}px)`; s.w.classList.add('open'); openSwipe = s.w; }
+  else { s.c.style.transform = ''; s.w.classList.remove('open'); if (openSwipe === s.w) openSwipe = null; }
+}
+
+const pStart = (t, x, y) => { swipeStart(t, x, y); dragStart(t, x, y); };
+const pMove = (e, x, y) => { dragMove(e, x, y); swipeMove(e, x, y); };
+const pEnd = e => { swipeEnd(e); dragStop(e); };
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) pStart(e.target, e.touches[0].clientX, e.touches[0].clientY); else { dragStop(); sw = null; } }, { passive: true });
+document.addEventListener('touchmove', e => pMove(e, e.touches[0].clientX, e.touches[0].clientY), { passive: false });
+document.addEventListener('touchend', pEnd, { passive: false });
+document.addEventListener('touchcancel', () => { dragStop(); sw = null; });
+document.addEventListener('mousedown', e => { if (e.button === 0) pStart(e.target, e.clientX, e.clientY); });
+document.addEventListener('mousemove', e => { if (e.buttons & 1) pMove(e, e.clientX, e.clientY); });
+document.addEventListener('mouseup', pEnd);
+document.addEventListener('click', e => {
+  if (e.target.closest('.swipe-del')) return;                      // „Löschen“ antippen
+  if (blockClick) { e.preventDefault(); e.stopPropagation(); blockClick = false; return; }
+  if (openSwipe) { e.preventDefault(); e.stopPropagation(); closeSwipe(); } // Tippen woanders klappt nur zu
+}, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest(ITEM)) e.preventDefault(); });
 document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-sortable]')) e.preventDefault(); });
 
 window.addEventListener('hashchange', () => {
@@ -1376,7 +1718,10 @@ async function init() {
   state.trainings = normalizeTrainings(loadJSON(LS.trainings, []));
   loadBase();
   rebuildModel();
+  // einmalig bzw. nach Änderungen: Max-Gewicht an schwerere Sätze angleichen
+  const fixed = runMaxFix();
   render();
+  if (fixed) toast(`Max-Gewicht bei ${fixed} Einträgen an schwerere Sätze angepasst`);
   // Daten dauerhaft behalten (iOS/Browser sollen den Speicher nicht automatisch leeren)
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
