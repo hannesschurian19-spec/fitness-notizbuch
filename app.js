@@ -376,19 +376,21 @@ function normalizeTrainings(list) {
     exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [],
     sets: t.sets && typeof t.sets === 'object' ? { ...t.sets } : {}, // Satzanzahl je Übung in diesem Training
     pyr: t.pyr && typeof t.pyr === 'object' ? { ...t.pyr } : {},     // Pyramide je Übung: Schlüssel vorhanden = an
+    drops: t.drops && typeof t.drops === 'object' ? { ...t.drops } : {}, // geplante Dropsätze je Übung: Anzahl je Satz
     groups: Array.isArray(t.groups) ? t.groups.filter(g => g && Array.isArray(g.ex) && g.ex.length > 1).map(g => ({ id: String(g.id || uid()), ex: g.ex.map(String) })) : [],
   }));
 }
 const signed = v => (v > 0 ? '+' : '') + String(v);
 function trainingsSheet() {
   const nm = id => exById(id)?.name;
-  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung', 'Sätze', 'Pyramide', 'Supersätze'],
+  const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung', 'Sätze', 'Pyramide', 'Supersätze', 'Drops'],
     ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(nm).filter(Boolean).join(', '), t.desc || '',
       Object.entries(t.sets || {}).filter(([id, n]) => exById(id) && n > 0).map(([id, n]) => `${nm(id)}=${n}`).join(', '),
       Object.keys(t.pyr || {}).filter(id => exById(id)).map(id => `${nm(id)}=ja`).join(', '),
-      (t.groups || []).map(g => g.ex.map(nm).filter(Boolean)).filter(l => l.length > 1).map(l => l.join(' + ')).join('; ')])];
+      (t.groups || []).map(g => g.ex.map(nm).filter(Boolean)).filter(l => l.length > 1).map(l => l.join(' + ')).join('; '),
+      Object.entries(t.drops || {}).filter(([id, a]) => exById(id) && Array.isArray(a) && a.some(Boolean)).map(([id, a]) => `${nm(id)}=${a.join('/')}`).join(', ')])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }, { wch: 50 }];
+  ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }];
   return ws;
 }
 const findEx = (name, exercises) => exercises.find(e => e.name.trim().toLowerCase() === String(name).trim().toLowerCase());
@@ -410,6 +412,15 @@ function parseNameList(s, exercises) {
 function parseSetList(s, exercises) {
   const out = {};
   for (const [id, v] of parseNameList(s, exercises)) { const n = parseInt(v, 10); if (n > 0) out[id] = n; }
+  return out;
+}
+// „Bankdrücken LH=0/0/1“ -> { exId: [0, 0, 1] } (geplante Dropsätze je Satz)
+function parseDropList(s, exercises) {
+  const out = {};
+  for (const [id, v] of parseNameList(s, exercises)) {
+    const a = v.split('/').map(x => Math.max(0, parseInt(x, 10) || 0));
+    if (a.some(Boolean)) out[id] = a;
+  }
   return out;
 }
 // „Klimmzüge=ja, Dips Brust=ja“ -> { exId: {} } (Pyramide an; ältere Werte wie „+5/-2/hz“ zählen ebenfalls als „an“)
@@ -482,7 +493,7 @@ async function importExcel(file) {
   if (wb.Sheets[TR_SHEET]) {
     trs = XLSX.utils.sheet_to_json(wb.Sheets[TR_SHEET], { header: 1, raw: true, defval: null }).slice(1)
       .filter(r => r[0]).map(r => ({ id: String(r[0]), name: String(r[1] ?? 'Training'), exercises: String(r[2] ?? '').split(',').map(s => s.trim()).filter(Boolean),
-        desc: String(r[4] ?? ''), sets: parseSetList(r[5], m.exercises), pyr: parsePyrList(r[6], m.exercises), groups: parseGroupList(r[7], m.exercises) }));
+        desc: String(r[4] ?? ''), sets: parseSetList(r[5], m.exercises), pyr: parsePyrList(r[6], m.exercises), groups: parseGroupList(r[7], m.exercises), drops: parseDropList(r[8], m.exercises) }));
   }
   let fbs = [];
   if (wb.Sheets[FB_SHEET]) {
@@ -758,12 +769,24 @@ function defaultSetCount(ex, trId) {
   if (n > 0) return n;
   return ex.sets > 0 ? ex.sets : Math.max(1, lastSets(ex.id, trId ? trById(trId)?.name : null).length);
 }
+// Geplante Dropsätze je Satz in diesem Training (Anzahl je Satz, z. B. [0, 0, 1]); null = nichts geplant
+const plannedDrops = (ex, trId) => (trId && trById(trId)?.drops?.[ex.id]) || null;
+const dropCounts = entry => entry.sets.map(s => s.drops?.length || 0);
+// Drop-Plan aus einer Eingabe ins Training übernehmen (beim Planen und beim Beenden); true = geändert
+function rememberDrops(t, ex, entry) {
+  if (!t || ex.type !== 'weight') return false;
+  const cnt = dropCounts(entry), old = JSON.stringify(t.drops?.[ex.id] || null);
+  t.drops ||= {};
+  if (cnt.some(Boolean)) t.drops[ex.id] = cnt; else delete t.drops[ex.id];
+  return JSON.stringify(t.drops[ex.id] || null) !== old;
+}
 function newEntry(ex, trId = null) {
-  const last = lastSets(ex.id, trId ? trById(trId)?.name : null);
-  // Dropsätze vom letzten Mal wieder anlegen (Werte als graue Vorschläge)
+  const last = lastSets(ex.id, trId ? trById(trId)?.name : null), plan = plannedDrops(ex, trId);
+  // Dropsätze: geplante Anzahl aus dem Training, sonst wie beim letzten Mal (Werte als graue Vorschläge)
   const sets = Array.from({ length: defaultSetCount(ex, trId) }, (_, i) => {
     const s = newSet();
-    if (ex.type === 'weight' && last[i]?.drops?.length) s.drops = last[i].drops.map(newDrop);
+    const k = ex.type !== 'weight' ? 0 : plan ? (plan[i] || 0) : (last[i]?.drops?.length || 0);
+    if (k) s.drops = Array.from({ length: k }, newDrop);
     return s;
   });
   return { max: '', trId, sets };
@@ -941,7 +964,7 @@ function header(title, { back, right = '', fb = true, rename = '' } = {}) {
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
     ${h1}${right}
-    <span class="hbtns"><button class="hbtn help-btn" data-act="openHelp" title="Hilfe" aria-label="Hilfe zu dieser Seite"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1.3" fill="currentColor"/></svg></button>${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H9l-4 4v-4H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>' : ''}${saveBadge()}</span>
+    <span class="hbtns"><button class="hbtn help-btn" data-act="openHelp" title="Helpcenter" aria-label="Helpcenter zu dieser Seite"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1.3" fill="currentColor"/></svg></button>${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H9l-4 4v-4H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>' : ''}${saveBadge()}</span>
   </header>`;
 }
 const thumb = ex => `<span class="thumb" ${ex.photo ? `data-photo="${esc(ex.photo)}"` : ''}><span>${esc((ex.name[0] || '?').toUpperCase())}</span></span>`;
@@ -964,7 +987,13 @@ function viewSync() {
   </div>`;
 }
 // ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
-const HELP_TOP = 'Oben rechts: <b>!</b> öffnet diese Hilfe, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles in OneDrive gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Speichern und Laden.';
+// Begriffe: stehen in jedem Helpcenter-Fenster unten
+const HELP_TERMS = `<ul class="help-terms">
+  <li><b>Supersatz:</b> zwei oder mehr Übungen ohne Pause im Wechsel. Eine Runde = je ein Satz jeder Übung, erst danach kommt die Pause.</li>
+  <li><b>Pyramide:</b> die Wiederholungen steigen Satz für Satz um 1 bis zur Spitze und fallen dann wieder (z. B. 1, 2, 3, 2, 1). Das Gewicht bleibt gleich.</li>
+  <li><b>Dropsatz (Drop):</b> direkt nach einem Satz ohne Pause mit weniger Gewicht weitermachen, bis zur Erschöpfung.</li>
+</ul>`;
+const HELP_TOP = 'Oben rechts: <b>!</b> öffnet dieses Helpcenter, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles in OneDrive gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Speichern und Laden.';
 function helpContent() {
   const { parts: p } = route();
   const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
@@ -982,7 +1011,7 @@ function helpContent() {
     const pyr = !!g && g.ex.some(x => t.pyr?.[x]);
     return ['Du befindest dich auf der <b>Supersatz-Seite</b>. Die Übungen eines Supersatzes machst du ohne Pause im Wechsel: Runde 1 = Satz 1 jeder Übung, Runde 2 = Satz 2 usw.', li([
       run ? 'Das Training läuft: Werte eintragen. Graue Werte sind vom letzten Mal und werden beim Beenden gespeichert, wenn du nichts änderst.'
-        : 'Das Training läuft nicht: Die Werte sind gesperrt, du planst nur Runden und Satzschema.',
+        : 'Das Training läuft nicht: Die Werte sind gesperrt, du planst Runden, Satzschema und Dropsätze.',
       'Satzschema „Normal | Pyramide“ gilt für den ganzen Supersatz in diesem Training.',
       ...(pyr ? [
         'Pyramide: Runde 1 hat 1 Wiederholung, Runde 2 hat 2 usw. bis zur Spitze und wieder zurück (z. B. 1 … 7 … 1). Die Spitze gibt es nur einmal.',
@@ -1021,7 +1050,9 @@ function helpContent() {
     if (m === 'single') return ['Du befindest dich auf der <b>Übungsseite</b> bei „Einzelne Übung erfassen“ (ohne Training).', li([
       ...sets, 'Graue Werte sind vom letzten Mal.', '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten, „Abbrechen“ verwirft sie.'])];
     if (m === 'plan') return ['Du befindest dich auf der <b>Übungsseite</b> in der Planung eines Trainings. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.', li([
-      scheme, ...(py ? sets.filter(x => !x.startsWith('„+ Drop')) : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.']),
+      scheme, ...(py ? sets : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.',
+        ...(bw ? [] : ['„+ Drop“ plant einen Dropsatz nach diesem Satz, ✕ entfernt ihn.'])]),
+      'Satzanzahl, Satzschema und Dropsätze gelten nur für dieses Training.',
       'Die Werte trägst du ein, sobald das Training läuft.', chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
     if (t) return ['Du befindest dich auf der <b>Übungsseite</b> einer Übung aus einem Supersatz. Sie zeigt nur die Übersicht, Sätze und Satzschema stellst du auf der Supersatz-Seite ein.', li([
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
@@ -1038,8 +1069,9 @@ function helpContent() {
     const run = draft()?.trainingId === p[1];
     return ['Du befindest dich auf der <b>Trainingsseite</b>. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.', li([
       run ? 'Das Training läuft: Übung antippen, Werte eintragen. Ein ✓ zeigt, welche Übungen gespeichert werden. „Training beenden“ speichert alles, „Abbrechen ohne Speichern“ verwirft es.'
-        : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier: Übung antippen → Satzanzahl und Satzschema festlegen.',
+        : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier: Übung antippen → Satzanzahl, Satzschema und Dropsätze festlegen.',
       'Jede Übung zeigt ihre Satzzahl, ggf. „Pyramide“.',
+      'Satzanzahl, Satzschema und Dropsätze gelten <b>nur für dieses Training</b>. Dieselbe Übung kann in einem anderen Training andere Sätze haben. Nach „Training beenden“ merkt sich das Training die zuletzt verwendete Satzanzahl und die Dropsätze.',
       'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
       '„+ Übung hinzufügen“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
       'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
@@ -1056,9 +1088,10 @@ function helpContent() {
 function viewHelp() {
   const [intro, body] = helpContent();
   return `<div class="backdrop" data-act="closeHelp"></div>
-  <div class="sheet help" role="dialog" aria-label="Hilfe">
-    <div class="sheet-head"><h3>Hilfe</h3><button class="icon-btn" data-act="closeHelp" aria-label="Schließen">✕</button></div>
+  <div class="sheet help" role="dialog" aria-label="Helpcenter">
+    <div class="sheet-head"><h3>Helpcenter</h3><button class="icon-btn" data-act="closeHelp" aria-label="Schließen">✕</button></div>
     <p>${intro}</p>${body}
+    <h4>Begriffe</h4>${HELP_TERMS}
     <p class="muted sheet-note">${HELP_TOP}</p>
   </div>`;
 }
@@ -1290,17 +1323,17 @@ function pyrHTML() {
 function pyrCard(c, k, ed, grp) {
   const { ex, entry } = c, s = entry.sets[0], inf = setInfo(ex, entry, 0), wt = ex.type === 'weight';
   if (!wt && !grp) return ''; // Körpergewicht ohne Supersatz: nichts einzustellen
-  const last = entry.sets.length - 1, drops = entry.sets[last].drops || [], dis = ed ? '' : 'disabled';
+  const last = entry.sets.length - 1, drops = entry.sets[last].drops || [], dis = ed ? '' : 'disabled', st = cur.mode !== 'view';
   return `<div class="set pyr-card" data-ex="${ex.id}" data-i="0">
     <div class="set-head">${grp ? `<span class="sw s${k % 4 + 1}"></span><a class="round-ex" href="#/tr/${cur.trId}/ex/${ex.id}">${esc(ex.name)} <span class="chev">›</span></a>` : '<strong>Pyramide</strong>'}
-      ${ed && wt ? `<button class="chip" data-act="addDrop" data-i="${last}">+ Drop</button>` : ''}
+      ${st && wt ? `<button class="chip" data-act="addDrop" data-i="${last}">+ Drop</button>` : ''}
     </div>
     ${wt ? `<div class="weight-row">
       <label class="field inline"><span>Gewicht (kg)</span>
         <input inputmode="decimal" autocomplete="off" data-bind="w" data-i="0" value="${esc(s.w ?? '')}" placeholder="${inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''}" ${dis}></label>
       <span class="pct" data-pct="0">${pctText(ex, entry, inf.weight)}</span>
     </div>` : ''}
-    ${drops.length ? `<div class="drops set" data-ex="${ex.id}" data-i="${last}"><small class="muted">Nach Satz ${last + 1}</small>${drops.map((_, j) => dropRow(ex, entry, last, j, ed)).join('')}</div>` : ''}
+    ${drops.length ? `<div class="drops set" data-ex="${ex.id}" data-i="${last}"><small class="muted">Nach Satz ${last + 1}</small>${drops.map((_, j) => dropRow(ex, entry, last, j, ed, st)).join('')}</div>` : ''}
   </div>`;
 }
 // Pyramiden-Diagramm: x = Sätze, y = Wiederholungen (Zahl über dem Balken); Supersatz = ein Balken je Übung in eigener Farbe
@@ -1368,7 +1401,8 @@ function viewNewEx() {
 const curItems = () => cur?.items ? Object.values(cur.items) : cur ? [cur] : [];
 const cx = el => { const c = el.closest('[data-ex]'); return (c && cur.items?.[c.dataset.ex]) || cur; };
 const setSel = (c, i) => `.set[data-ex="${c.ex.id}"][data-i="${i}"]`;
-function dropRow(ex, entry, i, k, editable) {
+// struct = Drop entfernen erlaubt (auch beim Planen), editable = Werte eintragbar
+function dropRow(ex, entry, i, k, editable, struct = editable) {
   const d = entry.sets[i].drops[k], di = dropInfo(ex, entry, i, k);
   // Drops werden immer mit ihrem Satz gespeichert, deshalb sind die Vorschläge dunkel (= übernommen)
   return `<div class="drop-row" data-k="${k}">
@@ -1378,8 +1412,8 @@ function dropRow(ex, entry, i, k, editable) {
     <input class="confirmed dr" inputmode="numeric" autocomplete="off" data-bind="dr" data-i="${i}" data-k="${k}" value="${esc(d.r ?? '')}"
       placeholder="${di.reps}" aria-label="Wiederholungen Drop ${k + 1}" ${editable ? '' : 'disabled'}>
     ${editable ? `<button class="step sm" data-act="dropRep" data-d="-1" data-i="${i}" data-k="${k}" aria-label="weniger">−</button>
-    <button class="step sm" data-act="dropRep" data-d="1" data-i="${i}" data-k="${k}" aria-label="mehr">+</button>
-    <button class="icon-btn small" data-act="delDrop" data-i="${i}" data-k="${k}" aria-label="Drop entfernen">✕</button>` : ''}
+    <button class="step sm" data-act="dropRep" data-d="1" data-i="${i}" data-k="${k}" aria-label="mehr">+</button>` : ''}
+    ${struct ? `<button class="icon-btn small" data-act="delDrop" data-i="${i}" data-k="${k}" aria-label="Drop entfernen">✕</button>` : ''}
   </div>`;
 }
 // editable = Werte eintragbar (laufendes Training, Einzelerfassung); struct = Sätze hinzufügen/löschen/verschieben (auch beim Planen)
@@ -1389,7 +1423,7 @@ function setCard(ex, entry, i, editable, struct = editable) {
   const drops = s.drops || [];
   const card = `<div class="set" data-ex="${ex.id}" data-i="${i}">
     <div class="set-head"><strong>Satz ${i + 1}</strong>
-      ${editable && ex.type === 'weight' ? `<button class="chip" data-act="addDrop" data-i="${i}">+ Drop</button>` : ''}
+      ${struct && ex.type === 'weight' ? `<button class="chip" data-act="addDrop" data-i="${i}">+ Drop</button>` : ''}
     </div>
     ${ex.type === 'weight' ? `<div class="weight-row">
       <label class="field inline"><span>Gewicht (kg)</span>
@@ -1404,7 +1438,7 @@ function setCard(ex, entry, i, editable, struct = editable) {
       ${editable ? `<span class="rep-btns"><button class="step" data-act="rep" data-d="-1" data-i="${i}" aria-label="weniger">−</button>
       <button class="step" data-act="rep" data-d="1" data-i="${i}" aria-label="mehr">+</button></span>` : ''}
     </div>
-    ${drops.length ? `<div class="drops">${drops.map((_, k) => dropRow(ex, entry, i, k, editable)).join('')}</div>` : ''}
+    ${drops.length ? `<div class="drops">${drops.map((_, k) => dropRow(ex, entry, i, k, editable, struct)).join('')}</div>` : ''}
   </div>`;
   // Löschen per Wischen über die Kopfzeile (der Regler darunter wird selbst seitlich gezogen)
   return struct ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
@@ -1542,11 +1576,14 @@ function updateSetUI(c, i) {
 // ab Satz i alles aktualisieren (Pyramiden- und Drop-Vorschläge hängen vom Satz davor ab)
 const updateSetsFrom = (c, i) => { for (let j = i; j < c.entry.sets.length; j++) updateSetUI(c, j); refreshPyrChart(); };
 function persistEntry() {
-  if (cur?.mode === 'plan') { // Planung: nur die Satzanzahl je Übung in diesem Training merken
+  if (cur?.mode === 'plan') { // Planung: Satzanzahl und Dropsätze je Übung in diesem Training merken
     const t = trById(cur.trId); if (!t) return;
     t.sets ||= {};
     let changed = false;
-    for (const c of curItems()) if (t.sets[c.ex.id] !== c.entry.sets.length) { t.sets[c.ex.id] = c.entry.sets.length; changed = true; }
+    for (const c of curItems()) {
+      if (t.sets[c.ex.id] !== c.entry.sets.length) { t.sets[c.ex.id] = c.entry.sets.length; changed = true; }
+      if (rememberDrops(t, c.ex, c.entry)) changed = true;
+    }
     if (changed) saveTrainings();
     return;
   }
@@ -1720,6 +1757,7 @@ const ACTIONS = {
       if (newMax != null) maxes.push(`${ex.name} ${fmtNum(newMax)} kg`);
       // Satzanzahl für dieses Training merken
       if (t && entry.sets.length > 0 && t.sets[exId] !== entry.sets.length) { t.sets[exId] = entry.sets.length; setsChanged = true; }
+      if (t && entry.sets.length > 0 && rememberDrops(t, ex, entry)) setsChanged = true; // Drop-Plan für das nächste Mal
     }
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
     if (setsChanged) saveTrainings();
@@ -1961,6 +1999,7 @@ function deleteExercise(ex) {
     if (t.exercises.includes(ex.id)) { t.exercises = t.exercises.filter(x => x !== ex.id); changed = true; }
     if (t.sets?.[ex.id]) { delete t.sets[ex.id]; changed = true; }
     if (t.pyr?.[ex.id]) { delete t.pyr[ex.id]; changed = true; }
+    if (t.drops?.[ex.id]) { delete t.drops[ex.id]; changed = true; }
     if (dropFromGroups(t, ex.id)) changed = true;
   }
   if (changed) saveTrainings();

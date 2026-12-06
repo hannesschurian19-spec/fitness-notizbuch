@@ -367,6 +367,7 @@ body.viewer-open { overflow: hidden; }
 .sheet.help p { margin: 0 0 10px; }
 .sheet.help ul { margin: 0 0 12px; padding-left: 20px; }
 .sheet.help li { margin-bottom: 6px; }
+.sheet.help h4 { margin: 14px 0 6px; font-size: 13px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
 .sheet.help .sheet-note { border-top: 1px solid var(--line); padding-top: 10px; }
 
 /* Anmeldung */
