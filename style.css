@@ -171,7 +171,7 @@ input, select { font: inherit; font-size: 16px; color: var(--text); }
 .field { display: block; margin-bottom: 14px; }
 .field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
 .field.inline { margin: 0; flex: 1; }
-.field.inline input { margin: 0; font-size: 20px; font-weight: 600; }
+.field.inline input, .field.inline input:not([type=radio]):not([type=checkbox]) { display: block; margin: 0; font-size: 20px; font-weight: 600; box-sizing: border-box; height: 48px; min-height: 48px; padding-top: 0; padding-bottom: 0; }
 input::placeholder { color: var(--ghost); opacity: 1; }
 input.confirmed::placeholder { color: var(--text); }
 input:disabled { opacity: 1; background: var(--surface-2); }
@@ -262,7 +262,7 @@ body.viewer-open { overflow: hidden; }
 /* Wiederholungen als Zahlenfeld mit − / + */
 .reps-in { margin-bottom: 0; align-items: flex-end; }
 .rep-btns { display: flex; gap: 6px; flex: none; }
-.rep-btns .step { height: 46px; width: 46px; }
+.rep-btns .step { box-sizing: border-box; height: 48px; width: 48px; } /* gleiche Höhe wie das Zahlenfeld */
 .step.sm { width: 34px; height: 34px; font-size: 18px; flex: none; }
 .drop-row .icon-btn.small { width: 28px; }
 /* Satzschema / Pyramide */
@@ -281,10 +281,17 @@ body.viewer-open { overflow: hidden; }
 .grp-box .row { margin-bottom: 6px; }
 .grp-box .row:last-child { margin-bottom: 0; }
 [data-sortable].sorting > .swipe.dragging > .grp-box { box-shadow: 0 8px 24px rgba(0,0,0,.25); }
-/* Einfügen zwischen zwei Einträgen: kleines, dezentes „+“ (die ganze Breite ist tippbar) */
-.ins { display: flex; justify-content: center; width: 100%; margin: -7px 0 3px; padding: 2px 0; border: 0; background: transparent; cursor: pointer; }
-.ins span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font: 400 15px/1 system-ui, sans-serif; opacity: .8; }
-.ins:active span { color: var(--accent); border-color: var(--accent); }
+/* Einfügen zwischen zwei Einträgen: unsichtbare Lücke; langes Drücken lässt ein kleines, dezentes „+“ erscheinen */
+.ins { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; width: 100%; height: 16px; margin: -12px 0 -4px; padding: 0; border: 0; background: transparent;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.ins span { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+  font: 400 15px/1 system-ui, sans-serif; opacity: 0; transform: scale(.5); transition: opacity .15s ease, transform .15s ease; pointer-events: none; }
+.ins.show { cursor: pointer; }
+.ins.show span { opacity: 1; transform: none; }
+.ins.show:active span { color: var(--accent); border-color: var(--accent); }
+/* „Supersatz bilden“ in der Farbe des Supersatz-Kastens */
+.btn.grp-btn { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent); }
+.btn.grp-btn:disabled { opacity: .5; }
 [data-setsort].sorting > .ins { visibility: hidden; }
 [data-setsort] .set-head, .round > h3 { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 [data-setsort].sorting > .swipe, [data-setsort].sorting > .round { transition: transform .15s ease; }
@@ -341,6 +348,13 @@ body.viewer-open { overflow: hidden; }
 }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .sheet-list { overflow-y: auto; flex: 1; min-height: 80px; }
+/* Hilfe: kompakter Text, scrollt bei Bedarf */
+.sheet.help { display: block; overflow-y: auto; font-size: 15px; line-height: 1.45; }
+.sheet.help .sheet-head { position: sticky; top: -12px; background: var(--bg); padding-top: 4px; }
+.sheet.help p { margin: 0 0 10px; }
+.sheet.help ul { margin: 0 0 12px; padding-left: 20px; }
+.sheet.help li { margin-bottom: 6px; }
+.sheet.help .sheet-note { border-top: 1px solid var(--line); padding-top: 10px; }
 
 /* Anmeldung */
 .login { min-height: 90vh; display: flex; flex-direction: column; justify-content: center; text-align: center; gap: 6px; }

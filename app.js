@@ -517,8 +517,8 @@ function lastExportText() {
 function saveBadge() {
   const dirty = !!localStorage.getItem(LS.dirty);
   return dirty
-    ? '<button class="sync s-warn" data-act="export" title="Nicht gesichert – tippen, um in OneDrive zu speichern" aria-label="Nicht gesichert, in OneDrive speichern">✕</button>'
-    : '<button class="sync s-ok" data-act="export" title="Alles in OneDrive gesichert" aria-label="Gesichert">✓</button>';
+    ? '<button class="sync s-warn" data-act="openSync" title="Nicht gesichert – tippen für Speichern/Laden" aria-label="Nicht gesichert, OneDrive-Auswahl öffnen">✕</button>'
+    : '<button class="sync s-ok" data-act="openSync" title="Alles in OneDrive gesichert – tippen für Speichern/Laden" aria-label="Gesichert, OneDrive-Auswahl öffnen">✓</button>';
 }
 
 // =====================================================================
@@ -848,7 +848,8 @@ function dropInfo(ex, entry, i, k) {
 // Schwerstes Gewicht der geänderten Sätze dieser Eingabe
 function bestSetWeight(ex, entry) {
   let best = null;
-  entry.sets.forEach((_, i) => { const inf = setInfo(ex, entry, i); if (inf.changed && inf.weight != null && (best == null || inf.weight > best)) best = inf.weight; });
+  if (cur?.mode === 'plan') return null; // Planung ohne laufendes Training speichert nichts
+  entry.sets.forEach((_, i) => { const inf = setInfo(ex, entry, i); if ((inf.changed || inf.ph) && inf.weight != null && (best == null || inf.weight > best)) best = inf.weight; });
   return best;
 }
 // Max für „% vom Max“: eingetragen bzw. bisheriges – oder ein schwererer Satz von heute
@@ -878,11 +879,12 @@ function pctText(ex, entry, weight) {
   const m = maxUsed(ex, entry);
   return (weight != null && m > 0) ? `${Math.round(weight / m * 100)} % vom Max` : '– % vom Max';
 }
-function entryRows(ex, entry, date, time, tr = '') {
+// all = auch nicht eingetragene Sätze mit grauem Wert speichern (geöffnete Übung im Training, Einzelerfassung)
+function entryRows(ex, entry, date, time, tr = '', all = false) {
   const rows = [], errors = [];
   entry.sets.forEach((s, i) => {
     const inf = setInfo(ex, entry, i);
-    if (!inf.changed) return;
+    if (!inf.changed && !(all && inf.ph)) return;
     if (ex.type === 'weight' && inf.weight == null) { errors.push(`${ex.name}: Satz ${i + 1} hat kein Gewicht`); return; }
     rows.push({ date, time, set: i + 1, weight: ex.type === 'weight' ? inf.weight : null, reps: inf.reps, tr });
     (s.drops || []).forEach((_, k) => {
@@ -904,6 +906,8 @@ function entryRows(ex, entry, date, time, tr = '') {
   return { rows, errors, newMax };
 }
 const entryChanged = (ex, entry) => { if (!entry) return false; const r = entryRows(ex, entry, '', ''); return r.rows.length + r.errors.length > 0; };
+// wird beim Beenden etwas gespeichert (eingetragene oder graue Werte)?
+const entrySaves = (ex, entry) => !!entry && entryRows(ex, entry, '', '', '', true).rows.some(r => r.set !== 'Max');
 
 // =====================================================================
 // Routing & Rendering
@@ -932,7 +936,7 @@ function render() {
   if (p[0] !== 'fb' || !p[1]) fbForm = null;
   openSwipe = null; sw = null;
   if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
@@ -946,7 +950,7 @@ function header(title, { back, right = '', fb = true, rename = '' } = {}) {
   return `<header class="top">
     ${back ? `<a class="icon-btn" href="${back}" aria-label="Zurück">‹</a>` : ''}
     ${h1}${right}
-    <span class="hbtns">${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H9l-4 4v-4H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>' : ''}${saveBadge()}</span>
+    <span class="hbtns"><button class="hbtn help-btn" data-act="openHelp" title="Hilfe" aria-label="Hilfe zu dieser Seite"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1.3" fill="currentColor"/></svg></button>${fb ? '<button class="hbtn fb-btn" data-act="openFb" title="Feedback" aria-label="Feedback geben"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 5h16v11H9l-4 4v-4H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>' : ''}${saveBadge()}</span>
   </header>`;
 }
 const thumb = ex => `<span class="thumb" ${ex.photo ? `data-photo="${esc(ex.photo)}"` : ''}><span>${esc((ex.name[0] || '?').toUpperCase())}</span></span>`;
@@ -957,6 +961,96 @@ const swipeWrap = (inner, kind, attrs = '', handle = '', label = 'Löschen') =>
   `<div class="swipe" data-kind="${kind}" ${attrs}${handle ? ` data-handle="${handle}"` : ''}><button class="swipe-del" data-act="swipeDel" tabindex="-1">${label}</button>${inner}</div>`;
 const notFound = () => `${header('Nicht gefunden', { back: '#/' })}<main><p class="empty">Dieser Eintrag existiert nicht mehr.</p></main>`;
 
+// ---------- Sync-Knopf oben rechts: Auswahl als Bottom-Sheet über der aktuellen Seite
+function viewSync() {
+  const dirty = !!localStorage.getItem(LS.dirty);
+  return `<div class="backdrop" data-act="closeSync"></div>
+  <div class="sheet" role="dialog" aria-label="OneDrive">
+    <div class="sheet-head"><h3>OneDrive</h3><button class="icon-btn" data-act="closeSync" aria-label="Schließen">✕</button></div>
+    <p class="muted sheet-note">${lastExportText()}${dirty ? '<br><b class="warn">Es gibt ungesicherte Änderungen.</b>' : ''}</p>
+    <button class="btn primary" data-act="syncExport">In OneDrive speichern</button>
+    <label class="btn">Aus OneDrive laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
+  </div>`;
+}
+// ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
+const HELP_TOP = 'Oben rechts: <b>!</b> öffnet diese Hilfe, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles in OneDrive gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Speichern und Laden.';
+function helpContent() {
+  const { parts: p } = route();
+  const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
+  if (p[0] === 'fb' && p[1]) return ['Du befindest dich auf der Seite <b>Feedback-Eintrag</b>. Hier schreibst oder änderst du einen Eintrag.', li([
+    'Überschrift ist Pflicht, die Beschreibung ist optional.',
+    'Seite, Datum und Uhrzeit werden automatisch gespeichert.',
+    '„Speichern“ übernimmt den Eintrag, „Feedback löschen“ entfernt ihn.'])];
+  if (p[0] === 'fb') return ['Du befindest dich auf der <b>Feedback-Seite</b>. Hier sammelst du Ideen und Fehler zur App.', li([
+    '„+ Feedback hinzufügen“ legt einen neuen Eintrag an. Die App merkt sich, von welcher Seite du kamst.',
+    'Antippen öffnet einen Eintrag zum Bearbeiten.',
+    'Nach links wischen → „Löschen“ (z. B. wenn erledigt).',
+    'Beim Speichern in OneDrive landen die Einträge im Blatt „Feedback“ der Excel.'])];
+  if (p[0] === 'tr' && p[2] === 'g') {
+    const run = draft()?.trainingId === p[1];
+    return [`Du befindest dich auf der <b>Supersatz-Seite</b>. Die Übungen des Supersatzes werden ohne Pause hintereinander gemacht: Runde 1 = Satz 1 jeder Übung, Runde 2 = Satz 2 usw.`, li([
+      run ? 'Trage pro Übung Gewicht und Wiederholungen ein. Graue Werte sind vom letzten Mal und werden beim Beenden gespeichert, wenn du nichts änderst.'
+        : 'Das Training läuft nicht: Werte sind gesperrt. Du planst hier nur, wie viele Runden das Training hat.',
+      '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
+      'Lange zwischen zwei Runden drücken → dezentes „+“ fügt dort eine Runde ein.',
+      '„Runde …“ lange drücken und ziehen verschiebt eine Runde, nach links wischen löscht sie.',
+      'Der Übungsname über einer Satzkarte öffnet die Übungsseite (Max, Satzschema, Graph).'])];
+  }
+  if ((p[0] === 'tr' && p[2] === 'ex') || p[0] === 'ex') {
+    const ex = exById(p[0] === 'ex' ? p[1] : p[3]), bw = ex?.type === 'bw', m = cur?.mode;
+    const name = ex ? ` „${esc(ex.name)}“` : '';
+    const sets = [
+      bw ? 'Je Satz trägst du die Wiederholungen ein (−/+ zählt schnell hoch oder runter).'
+        : 'Je Satz trägst du Gewicht und Wiederholungen ein, „% vom Max“ rechnet die App aus. −/+ ändert die Wiederholungen.',
+      'Graue Werte sind vom letzten Mal (bevorzugt aus diesem Training).',
+      '„+ Satz hinzufügen“ übernimmt die Werte des letzten Satzes. Lange zwischen zwei Sätzen drücken → dezentes „+“ fügt dort einen Satz ein.',
+      'Kopfzeile „Satz …“ lange drücken und ziehen verschiebt, nach links wischen löscht den Satz.',
+      ...(bw ? [] : ['„+ Drop“ hängt einen Dropsatz an (20 % leichter, gleiche Wiederholungen).'])];
+    const scheme = 'Satzschema „Normal | Pyramide“ gilt nur für dieses Training. Bei Pyramide legst du fest, wie sich Gewicht und Wiederholungen pro Satz ändern.';
+    if (m === 'training') return [`Du befindest dich auf der <b>Übungsseite</b>${name} im laufenden Training.`, li([
+      ...sets, scheme,
+      'Gespeichert wird erst bei „Training beenden“: alles, was du eingetragen hast, und bei geöffneten Übungen auch die grauen Werte.',
+      ...(bw ? [] : ['Ist ein Satz schwerer als dein Max, hebt die App das Max automatisch an.'])])];
+    if (m === 'single') return [`Du befindest dich auf der <b>Übungsseite</b>${name} bei „Einzelne Übung erfassen“ (ohne Training).`, li([
+      ...sets, '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten.'])];
+    if (m === 'plan') return [`Du befindest dich auf der <b>Übungsseite</b>${name} in der Planung für dieses Training. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.`, li([
+      'Satzanzahl planen: „+ Satz hinzufügen“, dezentes „+“ (lange zwischen zwei Sätzen drücken), Wischen zum Löschen.',
+      scheme, 'Die Werte trägst du ein, sobald das Training läuft.',
+      'Darunter: Graph und Fotos & Videos der Übung.'])];
+    return [`Du befindest dich auf der <b>Übungsseite</b>${name}. Sie zeigt die Übersicht dieser Übung.`, li([
+      'Doppeltipp auf den Namen benennt die Übung um.',
+      `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
+      `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training und Zeitraum. Antippen zeigt die Werte eines Tages.`,
+      'Fotos & Videos: „Aufnehmen“ oder „Hochladen“, Antippen öffnet die Vollbild-Ansicht (★ macht ein Foto zum Übungsbild).',
+      '„Einzelne Übung erfassen“ ganz unten trägt Werte ohne Training ein.'])];
+  }
+  if (p[0] === 'tr' && p[1]) {
+    const t = trById(p[1]), run = draft()?.trainingId === p[1];
+    return [`Du befindest dich auf der <b>Trainingsseite</b>${t ? ` „${esc(t.name)}“` : ''}. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.`, li([
+      run ? 'Das Training läuft: Übung antippen, Werte eintragen. Ein ✓ zeigt, welche Übungen gespeichert werden. „Training beenden“ speichert alles, „Abbrechen ohne Speichern“ verwirft es.'
+        : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier: Übung antippen → Satzanzahl und Satzschema festlegen.',
+      'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
+      'Übung lange drücken und ziehen verschiebt sie. Lange zwischen zwei Übungen drücken → dezentes „+“ fügt dort eine ein.',
+      '„+ Übung hinzufügen“ hängt unten eine an, nach links wischen → „Entfernen“ nimmt sie aus dem Training.',
+      '„Supersatz bilden“ verbindet Übungen, die ohne Pause hintereinander laufen (farbiger Kasten, Wischen → „Trennen“).',
+      ...(run ? ['Änderungen an der Liste gelten im laufenden Training nur für diese Einheit. Neu hinzugefügte Übungen bleiben im Training.'] : [])])];
+  }
+  return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
+    '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training hinzufügen“ legt ein neues an.',
+    '<b>Übungen</b> stehen alphabetisch darunter, mit Suche. Antippen zeigt Highlights, Graph und Fotos. „+ Übung hinzufügen“ fragt nach dem Typ (Gewicht oder Körpergewicht).',
+    'Nach links wischen → „Löschen“ (bei Trainings bleiben die Übungen erhalten).',
+    'Alle Daten liegen auf diesem Handy. Über den runden Knopf oben rechts speicherst du sie als Excel in OneDrive oder lädst sie von dort.',
+    'Namen änderst du überall per Doppeltipp.'])];
+}
+function viewHelp() {
+  const [intro, body] = helpContent();
+  return `<div class="backdrop" data-act="closeHelp"></div>
+  <div class="sheet help" role="dialog" aria-label="Hilfe">
+    <div class="sheet-head"><h3>Hilfe</h3><button class="icon-btn" data-act="closeHelp" aria-label="Schließen">✕</button></div>
+    <p>${intro}</p>${body}
+    <p class="muted sheet-note">${HELP_TOP}</p>
+  </div>`;
+}
 // ---------- Nach dem Training: in OneDrive speichern?
 function viewExportPrompt() {
   return `<div class="backdrop" data-act="closeExport"></div>
@@ -995,14 +1089,6 @@ function viewHome() {
       <div id="exlist">${homeExList()}</div>
       <button class="btn add" data-act="newEx">+ Übung hinzufügen</button>
     </section>
-    <section>
-      <h2>Daten</h2>
-      <div class="card-flat data-box">
-        <p class="muted">${lastExportText()}${localStorage.getItem(LS.dirty) ? '<br><b class="warn">Es gibt ungesicherte Änderungen.</b>' : ''}</p>
-        <button class="btn primary" data-act="export">In OneDrive speichern (Excel)</button>
-        <label class="btn">Aus OneDrive laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
-      </div>
-    </section>
   </main>`;
 }
 
@@ -1039,12 +1125,13 @@ function viewTraining(id) {
   const running = d && d.trainingId === id;
   const other = d && !running ? trById(d.trainingId) : null;
   const ids = sessionExIds(t, d);
-  const isDone = exId => running && entryChanged(exById(exId), d.ex[exId]);
+  const isDone = exId => running && entrySaves(exById(exId), d.ex[exId]);
   let pos = 0; // Anzahl Übungen vor dem jeweiligen Block (für „+ Übung hier einfügen“)
   const rows = trBlocks(t, ids).map((b, bi) => {
     const ins = bi > 0 ? insBtn('insEx', pos, 'Übung hier einfügen') : '';
     pos += b.ids.length;
-    const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
+    const nSets = exId => running && d.ex[exId] ? d.ex[exId].sets.length : defaultSetCount(exById(exId), id);
+    const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + `<small class="tag">${nSets(exId)} ${nSets(exId) === 1 ? 'Satz' : 'Sätze'}</small>` + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
       + (isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : '');
     if (b.group) { // Supersatz: normale Zeilen in einem leicht farbigen Kasten, Antippen öffnet die Rundenansicht
       const g = b.group;
@@ -1055,7 +1142,7 @@ function viewTraining(id) {
   }).join('') || '<p class="empty">Diesem Training sind noch keine Übungen zugeordnet.</p>';
   const free = ids.filter(x => !groupOf(t, x, ids)).length;
   const listBtns = `<div class="set-btns">
-      <button class="btn" data-act="openGroup" ${free > 1 ? '' : 'disabled'}>Supersatz bilden</button>
+      <button class="btn grp-btn" data-act="openGroup" ${free > 1 ? '' : 'disabled'}>Supersatz bilden</button>
       <button class="btn add" data-act="openPicker" data-pos="${ids.length}">+ Übung hinzufügen</button>
     </div>`;
   let actions;
@@ -1079,7 +1166,7 @@ function viewTraining(id) {
     ${desc}
     ${running ? `<p class="pill">Training läuft seit ${d.startTime}</p>` : ''}
     <div class="list" data-sortable="${id}">${rows}</div>
-    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern. Nach links wischen entfernt eine Übung.</p>' : ''}
+    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern. Nach links wischen entfernt eine Übung. Lange zwischen zwei Übungen drücken fügt dort eine ein.</p>' : ''}
     ${listBtns}
     <div class="actions">${actions}</div>
   </main>`;
@@ -1134,17 +1221,17 @@ function viewGroup(trId, gid) {
     items[x] = { ex, entry };
   }
   if (running) saveDraft(d);
-  cur = { mode: running ? 'training' : 'view', trId, items, order: ids };
-  const editable = running;
+  // ohne laufendes Training: gleiche Ansicht, Runden planbar, Werte gesperrt
+  cur = { mode: running ? 'training' : 'plan', trId, items, order: ids };
   return `${header('Supersatz', { back: `#/tr/${trId}` })}
-  <main class="exercise ${editable ? 'editing' : 'viewing'}">
+  <main class="exercise editing">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
     ${running ? '<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>' : ''}
-    <div id="rounds" ${editable ? 'data-setsort="rounds"' : ''}>${roundsHTML()}</div>
-    ${editable ? '<p class="hint sort-hint">„Runde …“ lange drücken und ziehen, um eine Runde zu verschieben.</p>' : ''}
-    ${editable ? '<button class="btn add" data-act="addRound">+ Runde hinzufügen</button>' : ''}
+    <div id="rounds" data-setsort="rounds">${roundsHTML()}</div>
+    <p class="hint sort-hint">„Runde …“ lange drücken und ziehen, um eine Runde zu verschieben. Lange zwischen zwei Runden drücken fügt dort eine ein.</p>
+    <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>
     <div class="actions">
-      ${running ? '' : '<p class="hint">Starte das Training, um Werte einzutragen.</p>'}
+      ${running ? '' : '<p class="hint">Rundenzahl gilt für dieses Training. Werte trägst du ein, sobald das Training läuft.</p>'}
       <a class="btn ${running ? 'primary' : ''}" href="#/tr/${trId}">Zurück zum Training</a>
     </div>
   </main>`;
@@ -1200,13 +1287,13 @@ function dropRow(ex, entry, i, k, editable) {
     <button class="icon-btn small" data-act="delDrop" data-i="${i}" data-k="${k}" aria-label="Drop entfernen">✕</button>` : ''}
   </div>`;
 }
-function setCard(ex, entry, i, editable) {
+// editable = Werte eintragbar (laufendes Training, Einzelerfassung); struct = Sätze hinzufügen/löschen/verschieben (auch beim Planen)
+function setCard(ex, entry, i, editable, struct = editable) {
   const s = entry.sets[i];
   const inf = setInfo(ex, entry, i);
   const drops = s.drops || [];
   const card = `<div class="set" data-ex="${ex.id}" data-i="${i}">
     <div class="set-head"><strong>Satz ${i + 1}</strong>
-      ${editable && inf.ph ? `<button class="chip ${s.ok ? 'on' : ''}" data-act="same" data-i="${i}">${s.ok ? '✓ ' : ''}wie letztes Mal</button>` : ''}
       ${editable && ex.type === 'weight' ? `<button class="chip" data-act="addDrop" data-i="${i}">+ Drop</button>` : ''}
     </div>
     ${ex.type === 'weight' ? `<div class="weight-row">
@@ -1225,26 +1312,27 @@ function setCard(ex, entry, i, editable) {
     ${drops.length ? `<div class="drops">${drops.map((_, k) => dropRow(ex, entry, i, k, editable)).join('')}</div>` : ''}
   </div>`;
   // Löschen per Wischen über die Kopfzeile (der Regler darunter wird selbst seitlich gezogen)
-  return editable ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
+  return struct ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
 }
+const valuesEditable = () => cur.mode === 'training' || cur.mode === 'single';
 // kleines, dezentes „+“ zwischen zwei Einträgen (Übungen, Sätze, Runden)
 const insBtn = (act, pos, label) => `<button class="ins" data-act="${act}" data-pos="${pos}" aria-label="${label}" title="${label}"><span>+</span></button>`;
 const setsHTML = () => {
-  const ed = cur.mode !== 'view';
-  return cur.entry.sets.map((_, i) => (ed && i > 0 ? insBtn('insSet', i, 'Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed)).join('')
+  const st = cur.mode !== 'view', ed = valuesEditable();
+  return cur.entry.sets.map((_, i) => (st && i > 0 ? insBtn('insSet', i, 'Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed, st)).join('')
     || '<p class="empty">Keine Sätze.</p>';
 };
 // Supersatz: Sätze nach Runden (Runde 1 = Satz 1 jeder Übung, …)
 function roundsHTML() {
   const its = cur.order.map(id => cur.items[id]);
   const n = Math.max(0, ...its.map(c => c.entry.sets.length));
-  const ed = cur.mode !== 'view';
+  const st = cur.mode !== 'view', ed = valuesEditable();
   let h = '';
   for (let r = 0; r < n; r++) {
-    if (ed && r > 0) h += insBtn('insRound', r, 'Runde hier einfügen');
+    if (st && r > 0) h += insBtn('insRound', r, 'Runde hier einfügen');
     h += `<section class="round" data-i="${r}"><h3>Runde ${r + 1}</h3>
       ${its.filter(c => r < c.entry.sets.length).map(c => `<a class="round-ex" href="#/tr/${cur.trId}/ex/${c.ex.id}">${esc(c.ex.name)} <span class="chev">›</span></a>
-        ${setCard(c.ex, c.entry, r, cur.mode !== 'view')}`).join('')}
+        ${setCard(c.ex, c.entry, r, ed, st)}`).join('')}
     </section>`;
   }
   return h || '<p class="empty">Keine Sätze.</p>';
@@ -1264,6 +1352,8 @@ function viewExercise(exId, trId) {
     mode = 'single'; entry = single.entry;
   } else {
     entry = newEntry(ex, trId);
+    // aus einem Training ohne laufendes Training: sieht aus wie im Training, Satzanzahl/Satzschema planbar, Werte gesperrt
+    if (trId && trById(trId)) mode = 'plan';
   }
   cur = { ex, entry, mode, trId };
   const editable = mode !== 'view';
@@ -1271,7 +1361,8 @@ function viewExercise(exId, trId) {
   const mx = maxUsed(ex, entry);
   // Diagramm-Filter: aus einem Training geöffnet = dieses Training, sonst „Alle“
   if (ui.chartKey !== location.hash) { ui.chartKey = location.hash; ui.chartTr = trId ? (trById(trId)?.name ?? '') : ''; }
-  const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...exTrainings(exId)])];
+  // alle Trainings, in denen die Übung vorkommt oder Einträge hat
+  const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...state.trainings.filter(t => t.exercises.includes(exId)).map(t => t.name), ...exTrainings(exId)])];
   const chartNames = ex.type === 'weight' ? ['Gewichtsverlauf', 'Gesamtgewicht'] : ['Max. Wiederholungen', 'Summe Wiederholungen'];
   afterRender.push(drawCharts);
   // keine Bearbeiten-Seite: Name per Doppeltipp, Fotos in der Galerie, Löschen per Wischen auf der Startseite
@@ -1282,7 +1373,7 @@ function viewExercise(exId, trId) {
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
     ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
     ${mode === 'view' && !trId ? '' : `<div class="actions">
-      ${mode === 'view' && trId ? '<p class="hint">Starte das Training, um Werte einzutragen.</p>' : ''}
+      ${mode === 'plan' ? `<p class="hint">Satzanzahl und Satzschema gelten für dieses Training. Werte trägst du ein, sobald das Training läuft.</p><a class="btn" href="${back}">Zurück zum Training</a>` : ''}
       ${mode === 'single' ? '<button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button>' : ''}
       ${mode === 'training' ? `<a class="btn primary" href="${back}">Zurück zum Training</a>` : ''}
     </div>`}
@@ -1308,12 +1399,12 @@ function viewExercise(exId, trId) {
 function entryHTML(ex, entry, trId, mx) {
   return `${ex.type === 'weight' ? `<div class="max-row card-flat">
       <label class="field inline"><span>Max-Gewicht (kg)</span>
-        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}"></label>
+        <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}" ${cur.mode === 'plan' ? 'disabled' : ''}></label>
       <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
     </div>` : ''}
     ${trId && trById(trId) ? schemeBox(ex, trById(trId)) : ''}
     <div id="sets" data-setsort="sets">${setsHTML()}</div>
-    ${entry.sets.length > 1 ? '<p class="hint sort-hint">Satz an der Kopfzeile lange drücken und ziehen, um ihn zu verschieben.</p>' : ''}
+    ${entry.sets.length > 1 ? '<p class="hint sort-hint">Satz an der Kopfzeile lange drücken und ziehen, um ihn zu verschieben. Lange zwischen zwei Sätzen drücken fügt dort einen ein.</p>' : ''}
     <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`;
 }
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
@@ -1366,7 +1457,6 @@ function updateSetUI(c, i) {
   if (ri) { ri.placeholder = inf.reps; ri.classList.toggle('confirmed', s.ok); if (document.activeElement !== ri) ri.value = s.r ?? ''; }
   const w = $('input[data-bind=w]', card);
   if (w) { w.classList.toggle('confirmed', s.ok); w.placeholder = inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''; }
-  const chip = $('[data-act=same]', card); if (chip) { chip.classList.toggle('on', s.ok); chip.textContent = (s.ok ? '✓ ' : '') + 'wie letztes Mal'; }
   (s.drops || []).forEach((_, k) => {
     const row = $(`.drop-row[data-k="${k}"]`, card); if (!row) return;
     const di = dropInfo(c.ex, c.entry, i, k);
@@ -1378,6 +1468,14 @@ function updateSetUI(c, i) {
 // ab Satz i alles aktualisieren (Pyramiden- und Drop-Vorschläge hängen vom Satz davor ab)
 const updateSetsFrom = (c, i) => { for (let j = i; j < c.entry.sets.length; j++) updateSetUI(c, j); };
 function persistEntry() {
+  if (cur?.mode === 'plan') { // Planung: nur die Satzanzahl je Übung in diesem Training merken
+    const t = trById(cur.trId); if (!t) return;
+    t.sets ||= {};
+    let changed = false;
+    for (const c of curItems()) if (t.sets[c.ex.id] !== c.entry.sets.length) { t.sets[c.ex.id] = c.entry.sets.length; changed = true; }
+    if (changed) saveTrainings();
+    return;
+  }
   if (cur?.mode !== 'training') return;
   const d = draft(); if (!d) return;
   for (const c of curItems()) d.ex[c.ex.id] = c.entry;
@@ -1513,6 +1611,11 @@ document.addEventListener('pointerdown', e => {
 const ACTIONS = {
   export: () => exportExcel(),
   closeExport() { ui.exportPrompt = false; render(); },
+  openSync() { ui.sync = true; render(); },
+  closeSync() { ui.sync = false; render(); },
+  syncExport() { ui.sync = false; render(); exportExcel(); },
+  openHelp() { ui.help = true; render(); },
+  closeHelp() { ui.help = false; render(); },
 
   // Training
   start() {
@@ -1537,7 +1640,7 @@ const ACTIONS = {
     for (const [exId, entry] of Object.entries(d.ex)) {
       const ex = exById(exId); if (!ex) continue;
       if ((d.removed || []).includes(exId)) continue;
-      const { rows, errors, newMax } = entryRows(ex, entry, date, time, trName);
+      const { rows, errors, newMax } = entryRows(ex, entry, date, time, trName, true); // geöffnet = graue Werte zählen
       errs.push(...errors);
       if (rows.length) { ops.push({ t: 'rows', id: exId, rows }); rowOps++; }
       if (newMax != null) maxes.push(`${ex.name} ${fmtNum(newMax)} kg`);
@@ -1649,11 +1752,6 @@ const ACTIONS = {
     $$('.seg-switch button').forEach(b => b.classList.toggle('on', b === el)); drawCharts();
   },
   chartTr(el) { ui.chartTr = el.dataset.n; $$('.tr-filter .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
-  same(el) {
-    const s = cx(el).entry.sets[+el.dataset.i];
-    s.ok = !s.ok; if (s.ok) { s.w = null; s.r = null; }
-    persistEntry(); rerenderSets(); refreshMaxUI();
-  },
   rep(el) {
     const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i], inf = setInfo(c.ex, c.entry, i);
     s.r = clampReps(c.ex, inf.reps + +el.dataset.d);
@@ -1667,7 +1765,7 @@ const ACTIONS = {
   cancelSingle() { single = null; render(); },
   saveSingle() {
     const now = new Date();
-    const { rows, errors, newMax } = entryRows(cur.ex, single.entry, iso(now), hhmm(now), SINGLE);
+    const { rows, errors, newMax } = entryRows(cur.ex, single.entry, iso(now), hhmm(now), SINGLE, true);
     if (errors.length) { alert('Bitte prüfen:\n\n' + errors.join('\n')); return; }
     const so = setCountOp(cur.ex, single.entry);
     single = null;
@@ -1839,7 +1937,7 @@ const BIND = {
     p[el.dataset.k] = Math.round(v * 100) / 100;
     saveTrainings(); updateSetsFrom(cur, 0); refreshMaxUI();
   },
-  importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (f) importExcel(f); },
+  importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (ui.sync) { ui.sync = false; render(); } if (f) importExcel(f); },
   async media(el) {
     const files = [...(el.files || [])];
     el.value = '';
@@ -1861,6 +1959,7 @@ const BIND = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
+  if (el.classList.contains('ins') && !el.classList.contains('show')) return; // „+“ erst nach langem Drücken
   const fn = ACTIONS[el.dataset.act];
   if (!fn) return;
   e.preventDefault();
@@ -2015,28 +2114,54 @@ function swipeEnd(e) {
   else { s.c.style.transform = ''; s.w.classList.remove('open'); if (openSwipe === s.w) openSwipe = null; }
 }
 
-const pStart = (t, x, y) => { swipeStart(t, x, y); dragStart(t, x, y); };
-const pMove = (e, x, y) => { dragMove(e, x, y); swipeMove(e, x, y); };
-const pEnd = e => { swipeEnd(e); dragStop(e); };
+// ---------- Einfügen: langes Drücken in die Lücke zwischen zwei Einträgen lässt ein dezentes „+“ erscheinen
+let insPress = null; // { el, x, y, timer, fired }
+function insStart(target, x, y) {
+  insPress = null;
+  const el = target.closest('.ins');
+  if (!el || el.classList.contains('show')) return;
+  const p = { el, x, y, fired: false };
+  p.timer = setTimeout(() => {
+    $$('.ins.show').forEach(b => b.classList.remove('show'));
+    el.classList.add('show'); p.fired = true;
+    try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(10); } catch { /* egal */ }
+  }, LONG_PRESS_MS);
+  insPress = p;
+}
+function insMove(x, y) {
+  const p = insPress;
+  if (p && !p.fired && (Math.abs(x - p.x) > 8 || Math.abs(y - p.y) > 8)) { clearTimeout(p.timer); insPress = null; }
+}
+function insEnd() {
+  const p = insPress; insPress = null; if (!p) return;
+  clearTimeout(p.timer);
+  if (p.fired) { blockClick = true; setTimeout(() => { blockClick = false; }, 400); } // Loslassen ist noch kein Antippen
+}
+
+const pStart = (t, x, y) => { swipeStart(t, x, y); dragStart(t, x, y); insStart(t, x, y); };
+const pMove = (e, x, y) => { dragMove(e, x, y); swipeMove(e, x, y); insMove(x, y); };
+const pEnd = e => { swipeEnd(e); dragStop(e); insEnd(); };
 document.addEventListener('touchstart', e => { if (e.touches.length === 1) pStart(e.target, e.touches[0].clientX, e.touches[0].clientY); else { dragStop(); sw = null; } }, { passive: true });
 document.addEventListener('touchmove', e => pMove(e, e.touches[0].clientX, e.touches[0].clientY), { passive: false });
 document.addEventListener('touchend', pEnd, { passive: false });
-document.addEventListener('touchcancel', () => { dragStop(); sw = null; });
+document.addEventListener('touchcancel', () => { dragStop(); sw = null; if (insPress) { clearTimeout(insPress.timer); insPress = null; } });
 document.addEventListener('mousedown', e => { if (e.button === 0) pStart(e.target, e.clientX, e.clientY); });
 document.addEventListener('mousemove', e => { if (e.buttons & 1) pMove(e, e.clientX, e.clientY); });
 document.addEventListener('mouseup', pEnd);
 document.addEventListener('click', e => {
+  const shown = document.querySelector('.ins.show');                // aufgeklapptes „+“ verstecken, wenn woanders getippt wird
+  if (shown && !e.target.closest('.ins.show')) shown.classList.remove('show');
   if (e.target.closest('.swipe-del')) return;                      // „Löschen“ antippen
   if (blockClick) { e.preventDefault(); e.stopPropagation(); blockClick = false; return; }
   if (openSwipe) { e.preventDefault(); e.stopPropagation(); closeSwipe(); } // Tippen woanders klappt nur zu
 }, true);
-document.addEventListener('contextmenu', e => { if (e.target.closest(ITEM)) e.preventDefault(); });
+document.addEventListener('contextmenu', e => { if (e.target.closest(ITEM) || e.target.closest('.ins')) e.preventDefault(); });
 document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-sortable]')) e.preventDefault(); });
 
 window.addEventListener('hashchange', () => {
   const { parts: p } = route();
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
-  ui.picker = false; ui.descEdit = null;
+  ui.picker = false; ui.descEdit = null; ui.sync = false; ui.help = false;
   if (ui.rename && !location.hash.includes(ui.rename.split(':')[1])) ui.rename = null;
   if (viewer) { viewer = null; renderViewer(); }
   window.scrollTo(0, 0);
