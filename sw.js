@@ -1,5 +1,5 @@
-// Service Worker: App offline verfügbar machen
-const VERSION = 'fn-v10';
+// Service Worker: App offline verfÃ¼gbar machen
+const VERSION = 'fn-v11';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 
@@ -24,7 +24,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (url.origin !== location.origin) return;
-  // Netzwerk zuerst (für Updates), sonst Cache
+  // Netzwerk zuerst (fÃ¼r Updates), sonst Cache
   e.respondWith(
     fetch(e.request).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }

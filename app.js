@@ -385,7 +385,7 @@ function trainingsSheet() {
   const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung', 'Sätze', 'Pyramide', 'Supersätze'],
     ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(nm).filter(Boolean).join(', '), t.desc || '',
       Object.entries(t.sets || {}).filter(([id, n]) => exById(id) && n > 0).map(([id, n]) => `${nm(id)}=${n}`).join(', '),
-      Object.entries(t.pyr || {}).filter(([id]) => exById(id)).map(([id, p]) => `${nm(id)}=${signed(p.w)}/${signed(p.r)}`).join(', '),
+      Object.entries(t.pyr || {}).filter(([id]) => exById(id)).map(([id, p]) => `${nm(id)}=${signed(p.w)}/${signed(p.r)}${p.f ? `/${p.f === 'ud' ? 'hz' : 'e'}` : ''}`).join(', '),
       (t.groups || []).map(g => g.ex.map(nm).filter(Boolean)).filter(l => l.length > 1).map(l => l.join(' + ')).join('; ')])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }, { wch: 50 }];
@@ -416,8 +416,9 @@ function parseSetList(s, exercises) {
 function parsePyrList(s, exercises) {
   const out = {};
   for (const [id, v] of parseNameList(s, exercises)) {
-    const [w, r] = v.split('/');
+    const [w, r, f] = v.split('/').map(x => x.trim());
     out[id] = { w: parseNum(w) ?? 0, r: parseInt(r, 10) || 0 };
+    if (f) out[id].f = f.toLowerCase() === 'hz' ? 'ud' : 'up'; // Form: hz = hin und zurück, e = eine Richtung (fehlt = alt)
   }
   return out;
 }
@@ -795,14 +796,6 @@ function pinGhosts(c) {
   });
   entry.sets.forEach((s, i) => { if (pins[i].g) s.g = pins[i].g; (s.drops || []).forEach((d, k) => { d.g = pins[i].drops[k]; }); });
 }
-// Satz an Position pos einfügen (übernimmt die Werte des Satzes darüber wie „+ Satz“)
-function insertSetAt(c, pos) {
-  pinGhosts(c);
-  const sets = c.entry.sets;
-  const tmp = { ex: c.ex, entry: { ...c.entry, sets: sets.slice(0, pos) } };
-  addSetTo(tmp);
-  sets.splice(pos, 0, tmp.entry.sets[pos]);
-}
 function moveSet(c, from, to) {
   const sets = c.entry.sets;
   if (from === to || from >= sets.length) return;
@@ -815,16 +808,17 @@ function setCountOp(ex, entry) {
 }
 
 function setInfo(ex, entry, i) {
+  const py = pyrOf(ex, entry);
+  if (py && i > 0) { // Pyramide: eine Karte legt alles fest – Satz n = Satz 1 + Stufen (hin und zurück: bis zur Mitte hoch, dann zurück)
+    const p = setInfo(ex, entry, 0), n = entry.sets.length;
+    const k = py.f === 'ud' ? Math.min(i, n - 1 - i) : i;
+    const weight = p.weight != null ? Math.max(0, Math.round((p.weight + k * py.w) * 100) / 100) : null;
+    const reps = clampReps(ex, p.reps + k * py.r);
+    return { ph: p.ph ? { weight, reps } : null, changed: p.changed, weight, reps, ghostW: p.ghostW, ghostR: p.ghostR };
+  }
   const last = lastSets(ex.id, entryTr(entry));
   const s = entry.sets[i];
-  let ph = s.g ?? last[i] ?? null;
-  if (!ph) {
-    const py = pyrOf(ex, entry);
-    if (py && i > 0) { // Pyramide: eine Stufe weiter als der Satz davor
-      const p = setInfo(ex, entry, i - 1);
-      ph = { weight: p.weight != null ? Math.max(0, p.weight + py.w) : null, reps: clampReps(ex, p.reps + py.r) };
-    } else ph = [...last].reverse().find(Boolean) ?? null;
-  }
+  const ph = s.g ?? last[i] ?? [...last].reverse().find(Boolean) ?? null;
   const wTyped = parseNum(s.w);
   const changed = wTyped != null || s.r != null || s.ok;
   return {
@@ -987,37 +981,59 @@ function helpContent() {
     'Nach links wischen → „Löschen“ (z. B. wenn erledigt).',
     'Beim Speichern in OneDrive landen die Einträge im Blatt „Feedback“ der Excel.'])];
   if (p[0] === 'tr' && p[2] === 'g') {
-    const run = draft()?.trainingId === p[1];
-    return [`Du befindest dich auf der <b>Supersatz-Seite</b>. Die Übungen des Supersatzes werden ohne Pause hintereinander gemacht: Runde 1 = Satz 1 jeder Übung, Runde 2 = Satz 2 usw.`, li([
-      run ? 'Trage pro Übung Gewicht und Wiederholungen ein. Graue Werte sind vom letzten Mal und werden beim Beenden gespeichert, wenn du nichts änderst.'
-        : 'Das Training läuft nicht: Werte sind gesperrt. Du planst hier nur, wie viele Runden das Training hat.',
-      '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
-      'Lange zwischen zwei Runden drücken → dezentes „+“ fügt dort eine Runde ein.',
-      '„Runde …“ lange drücken und ziehen verschiebt eine Runde, nach links wischen löscht sie.',
-      'Der Übungsname über einer Satzkarte öffnet die Übungsseite (Max, Satzschema, Graph).'])];
+    const run = draft()?.trainingId === p[1], t = trById(p[1]), g = t?.groups?.find(x => x.id === p[3]);
+    const pyr = !!g && g.ex.some(x => t.pyr?.[x]);
+    return ['Du befindest dich auf der <b>Supersatz-Seite</b>. Die Übungen eines Supersatzes machst du ohne Pause im Wechsel: Runde 1 = Satz 1 jeder Übung, Runde 2 = Satz 2 usw.', li([
+      run ? 'Das Training läuft: Werte eintragen. Graue Werte sind vom letzten Mal und werden beim Beenden gespeichert, wenn du nichts änderst.'
+        : 'Das Training läuft nicht: Die Werte sind gesperrt, du planst nur Runden und Satzschema.',
+      'Satzschema „Normal | Pyramide“ gilt für den ganzen Supersatz in diesem Training.',
+      ...(pyr ? [
+        'Pyramide: Das Diagramm zeigt je Runde die Wiederholungen (Balken) und darunter die Gewichte, jede Übung in eigener Farbe.',
+        '„Eine Richtung“ steigt bzw. fällt Runde für Runde, „Hin und zurück“ läuft bis zur Mitte und wieder zurück (z. B. 1 … 7 … 1).',
+        '„Runden −/+“ ändert die Rundenzahl für alle Übungen.',
+        'Im Kasten darunter legt je Übung eine Karte die ganze Pyramide fest: Gewicht und Wiederholungen von Satz 1 sowie die Stufe je Satz. Alle weiteren Runden rechnet die App daraus.',
+        '„+ Drop“ hängt Dropsätze nach dem letzten Satz an.',
+      ] : [
+        'Jede Runde steht in einem farbigen Kasten, darin je Übung eine Satzkarte.',
+        '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
+        '„Runde …“ lange drücken und ziehen verschiebt eine Runde, nach links wischen über „Satz …“ löscht einen Satz.',
+      ]),
+      'Der Übungsname öffnet die Übersicht der Übung (Highlights, Graph, Fotos).',
+      'Zurück geht es mit ‹ oben links.'])];
   }
   if ((p[0] === 'tr' && p[2] === 'ex') || p[0] === 'ex') {
     const ex = exById(p[0] === 'ex' ? p[1] : p[3]), bw = ex?.type === 'bw', m = cur?.mode;
-    const name = ex ? ` „${esc(ex.name)}“` : '';
-    const sets = [
+    const t = p[0] === 'tr' ? trById(p[1]) : null, py = !!(t && ex && t.pyr?.[ex.id]);
+    const sets = py ? [
+      'Satzschema Pyramide: Das Diagramm zeigt je Satz die Wiederholungen (Balken)' + (bw ? '.' : ' und darunter das Gewicht.'),
+      '„Eine Richtung“ steigt bzw. fällt Satz für Satz, „Hin und zurück“ läuft bis zur Mitte und wieder zurück.',
+      '„Sätze −/+“ ändert die Satzzahl.',
+      'Eine Karte legt die ganze Pyramide fest: ' + (bw ? 'Wiederholungen' : 'Gewicht und Wiederholungen') + ' von Satz 1 und die Stufe je Satz. Alle weiteren Sätze rechnet die App daraus.',
+      ...(bw ? [] : ['„+ Drop“ hängt Dropsätze nach dem letzten Satz an.']),
+    ] : [
       bw ? 'Je Satz trägst du die Wiederholungen ein (−/+ zählt schnell hoch oder runter).'
         : 'Je Satz trägst du Gewicht und Wiederholungen ein, „% vom Max“ rechnet die App aus. −/+ ändert die Wiederholungen.',
-      'Graue Werte sind vom letzten Mal (bevorzugt aus diesem Training).',
-      '„+ Satz hinzufügen“ übernimmt die Werte des letzten Satzes. Lange zwischen zwei Sätzen drücken → dezentes „+“ fügt dort einen Satz ein.',
+      '„+ Satz hinzufügen“ hängt unten einen Satz an (mit den Werten des letzten Satzes).',
       'Kopfzeile „Satz …“ lange drücken und ziehen verschiebt, nach links wischen löscht den Satz.',
-      ...(bw ? [] : ['„+ Drop“ hängt einen Dropsatz an (20 % leichter, gleiche Wiederholungen).'])];
-    const scheme = 'Satzschema „Normal | Pyramide“ gilt nur für dieses Training. Bei Pyramide legst du fest, wie sich Gewicht und Wiederholungen pro Satz ändern.';
-    if (m === 'training') return [`Du befindest dich auf der <b>Übungsseite</b>${name} im laufenden Training.`, li([
-      ...sets, scheme,
-      'Gespeichert wird erst bei „Training beenden“: alles, was du eingetragen hast, und bei geöffneten Übungen auch die grauen Werte.',
-      ...(bw ? [] : ['Ist ein Satz schwerer als dein Max, hebt die App das Max automatisch an.'])])];
-    if (m === 'single') return [`Du befindest dich auf der <b>Übungsseite</b>${name} bei „Einzelne Übung erfassen“ (ohne Training).`, li([
-      ...sets, '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten.'])];
-    if (m === 'plan') return [`Du befindest dich auf der <b>Übungsseite</b>${name} in der Planung für dieses Training. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.`, li([
-      'Satzanzahl planen: „+ Satz hinzufügen“, dezentes „+“ (lange zwischen zwei Sätzen drücken), Wischen zum Löschen.',
-      scheme, 'Die Werte trägst du ein, sobald das Training läuft.',
-      'Darunter: Graph und Fotos & Videos der Übung.'])];
-    return [`Du befindest dich auf der <b>Übungsseite</b>${name}. Sie zeigt die Übersicht dieser Übung.`, li([
+      ...(bw ? [] : ['„+ Drop“ hängt einen Dropsatz an (20 % leichter, gleiche Wiederholungen).']),
+    ];
+    const scheme = 'Satzschema „Normal | Pyramide“ gilt nur für dieses Training.';
+    const chart = 'Der Graph zeigt nur die Werte dieses Trainings.';
+    if (m === 'training') return ['Du befindest dich auf der <b>Übungsseite</b> im laufenden Training.', li([
+      scheme, ...sets,
+      'Graue Werte sind vom letzten Mal (bevorzugt aus diesem Training). Gespeichert wird bei „Training beenden“: alles Eingetragene und bei geöffneten Übungen auch die grauen Werte.',
+      ...(bw ? [] : ['Ist ein Satz schwerer als dein Max, hebt die App das Max automatisch an.']),
+      chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
+    if (m === 'single') return ['Du befindest dich auf der <b>Übungsseite</b> bei „Einzelne Übung erfassen“ (ohne Training).', li([
+      ...sets, 'Graue Werte sind vom letzten Mal.', '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten, „Abbrechen“ verwirft sie.'])];
+    if (m === 'plan') return ['Du befindest dich auf der <b>Übungsseite</b> in der Planung eines Trainings. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.', li([
+      scheme, ...(py ? sets.filter(x => !x.startsWith('„+ Drop')) : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.']),
+      'Die Werte trägst du ein, sobald das Training läuft.', chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
+    if (t) return ['Du befindest dich auf der <b>Übungsseite</b> einer Übung aus einem Supersatz. Sie zeigt nur die Übersicht, Sätze und Satzschema stellst du auf der Supersatz-Seite ein.', li([
+      `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
+      chart + ` Der Umschalter wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}.`,
+      'Fotos & Videos: „Aufnehmen“ oder „Hochladen“.', 'Zurück zum Supersatz geht es mit ‹ oben links.'])];
+    return ['Du befindest dich auf der <b>Übungsseite</b>. Sie zeigt die Übersicht einer Übung.', li([
       'Doppeltipp auf den Namen benennt die Übung um.',
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
       `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training und Zeitraum. Antippen zeigt die Werte eines Tages.`,
@@ -1025,14 +1041,15 @@ function helpContent() {
       '„Einzelne Übung erfassen“ ganz unten trägt Werte ohne Training ein.'])];
   }
   if (p[0] === 'tr' && p[1]) {
-    const t = trById(p[1]), run = draft()?.trainingId === p[1];
-    return [`Du befindest dich auf der <b>Trainingsseite</b>${t ? ` „${esc(t.name)}“` : ''}. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.`, li([
+    const run = draft()?.trainingId === p[1];
+    return ['Du befindest dich auf der <b>Trainingsseite</b>. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.', li([
       run ? 'Das Training läuft: Übung antippen, Werte eintragen. Ein ✓ zeigt, welche Übungen gespeichert werden. „Training beenden“ speichert alles, „Abbrechen ohne Speichern“ verwirft es.'
         : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier: Übung antippen → Satzanzahl und Satzschema festlegen.',
+      'Jede Übung zeigt ihre Satzzahl, ggf. „Pyramide“.',
       'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
-      'Übung lange drücken und ziehen verschiebt sie. Lange zwischen zwei Übungen drücken → dezentes „+“ fügt dort eine ein.',
-      '„+ Übung hinzufügen“ hängt unten eine an, nach links wischen → „Entfernen“ nimmt sie aus dem Training.',
-      '„Supersatz bilden“ verbindet Übungen, die ohne Pause hintereinander laufen (farbiger Kasten, Wischen → „Trennen“).',
+      '„+ Übung hinzufügen“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
+      'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
+      '„Supersatz bilden“ verbindet Übungen, die du ohne Pause im Wechsel machst (farbiger Kasten, Antippen öffnet die Supersatz-Seite, Wischen → „Trennen“).',
       ...(run ? ['Änderungen an der Liste gelten im laufenden Training nur für diese Einheit. Neu hinzugefügte Übungen bleiben im Training.'] : [])])];
   }
   return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
@@ -1126,19 +1143,16 @@ function viewTraining(id) {
   const other = d && !running ? trById(d.trainingId) : null;
   const ids = sessionExIds(t, d);
   const isDone = exId => running && entrySaves(exById(exId), d.ex[exId]);
-  let pos = 0; // Anzahl Übungen vor dem jeweiligen Block (für „+ Übung hier einfügen“)
-  const rows = trBlocks(t, ids).map((b, bi) => {
-    const ins = bi > 0 ? insBtn('insEx', pos, 'Übung hier einfügen') : '';
-    pos += b.ids.length;
+  const rows = trBlocks(t, ids).map(b => {
     const nSets = exId => running && d.ex[exId] ? d.ex[exId].sets.length : defaultSetCount(exById(exId), id);
     const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + `<small class="tag">${nSets(exId)} ${nSets(exId) === 1 ? 'Satz' : 'Sätze'}</small>` + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
       + (isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : '');
     if (b.group) { // Supersatz: normale Zeilen in einem leicht farbigen Kasten, Antippen öffnet die Rundenansicht
       const g = b.group;
-      return ins + swipeWrap(`<div class="grp-box">${b.ids.map(x => exRow(exById(x), `#/tr/${id}/g/${g.id}`, right(x))).join('')}</div>`, 'grp', `data-id="g:${g.id}"`, '', 'Trennen');
+      return swipeWrap(`<div class="grp-box">${b.ids.map(x => exRow(exById(x), `#/tr/${id}/g/${g.id}`, right(x))).join('')}</div>`, 'grp', `data-id="g:${g.id}"`, '', 'Trennen');
     }
     const exId = b.ids[0];
-    return ins + swipeWrap(exRow(exById(exId), `#/tr/${id}/ex/${exId}`, right(exId)), 'trex', `data-id="${exId}"`, '', 'Entfernen');
+    return swipeWrap(exRow(exById(exId), `#/tr/${id}/ex/${exId}`, right(exId)), 'trex', `data-id="${exId}"`, '', 'Entfernen');
   }).join('') || '<p class="empty">Diesem Training sind noch keine Übungen zugeordnet.</p>';
   const free = ids.filter(x => !groupOf(t, x, ids)).length;
   const listBtns = `<div class="set-btns">
@@ -1166,7 +1180,6 @@ function viewTraining(id) {
     ${desc}
     ${running ? `<p class="pill">Training läuft seit ${d.startTime}</p>` : ''}
     <div class="list" data-sortable="${id}">${rows}</div>
-    ${ids.length > 1 ? '<p class="hint sort-hint">Lange drücken und ziehen, um die Reihenfolge zu ändern. Nach links wischen entfernt eine Übung. Lange zwischen zwei Übungen drücken fügt dort eine ein.</p>' : ''}
     ${listBtns}
     <div class="actions">${actions}</div>
   </main>`;
@@ -1197,7 +1210,6 @@ function viewGroupPick() {
   return `<div class="backdrop" data-act="closeGroup"></div>
   <div class="sheet" role="dialog" aria-label="Supersatz bilden">
     <div class="sheet-head"><h3>Supersatz bilden</h3><button class="icon-btn" data-act="closeGroup" aria-label="Schließen">✕</button></div>
-    <p class="muted sheet-note">Übungen auswählen, die du ohne Pause im Wechsel machst. Pro Runde machst du von jeder einen Satz.</p>
     <div class="sheet-list">${list.map(x => { const ex = exById(x); return `<label class="row check-row">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span>
       <input type="checkbox" data-bind="grpSel" value="${x}" ${ui.grpPick.sel.includes(x) ? 'checked' : ''}></label>`; }).join('')}</div>
     <button class="btn primary" data-act="makeGroup">Verbinden</button>
@@ -1223,19 +1235,138 @@ function viewGroup(trId, gid) {
   if (running) saveDraft(d);
   // ohne laufendes Training: gleiche Ansicht, Runden planbar, Werte gesperrt
   cur = { mode: running ? 'training' : 'plan', trId, items, order: ids };
+  // Satzschema gilt für den ganzen Supersatz (ein Schalter); Stufen je Übung
+  const pyr = ids.some(x => t.pyr?.[x]);
+  if (pyr && ids.some(x => !t.pyr[x])) { ids.forEach(x => { if (!t.pyr[x]) newPyr(exById(x), t); }); saveTrainings(); }
+  if (pyr) pyrInferAll(t, ids);
   return `${header('Supersatz', { back: `#/tr/${trId}` })}
   <main class="exercise editing">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
-    ${running ? '<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>' : ''}
-    <div id="rounds" data-setsort="rounds">${roundsHTML()}</div>
-    <p class="hint sort-hint">„Runde …“ lange drücken und ziehen, um eine Runde zu verschieben. Lange zwischen zwei Runden drücken fügt dort eine ein.</p>
-    <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>
-    <div class="actions">
-      ${running ? '' : '<p class="hint">Rundenzahl gilt für dieses Training. Werte trägst du ein, sobald das Training läuft.</p>'}
-      <a class="btn ${running ? 'primary' : ''}" href="#/tr/${trId}">Zurück zum Training</a>
-    </div>
+    ${running ? '<p class="pill">Training läuft</p>' : ''}
+    ${schemeSwitch(pyr, 'grpScheme')}
+    ${pyr ? `<div id="pyr">${pyrHTML()}</div>`
+      : `<div id="rounds" data-setsort="rounds">${roundsHTML()}</div>
+    <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>`}
   </main>`;
 }
+// ---------- Pyramide: Diagramm + eine Karte je Übung, die die ganze Pyramide festlegt (Satz n = Satz 1 + Stufe)
+const defaultPyr = ex => ({ w: ex.type === 'weight' ? 5 : 0, r: -2, f: 'up' });
+// Pyramide neu einschalten: Stufe und Form wenn möglich aus dem letzten Mal ablesen, sonst Standard
+const newPyr = (ex, t) => { (t.pyr ||= {})[ex.id] = { w: ex.type === 'weight' ? 5 : 0, r: -2 }; pyrInfer(ex, t); return t.pyr[ex.id]; };
+// Ältere Pyramiden ohne Form: Stufe und Form einmalig aus dem letzten Mal in diesem Training ablesen
+function pyrInfer(ex, t) {
+  const p = t.pyr?.[ex.id]; if (!p || p.f) return false;
+  const L = lastSets(ex.id, t.name), n = L.length;
+  p.f = 'up';
+  if (n >= 3 && L.every(Boolean)) {
+    const dr = (L[1].reps ?? 0) - (L[0].reps ?? 0), dw = ex.type === 'weight' ? (L[1].weight ?? 0) - (L[0].weight ?? 0) : 0;
+    const fits = f => L.every((s, i) => { const k = f === 'ud' ? Math.min(i, n - 1 - i) : i;
+      return (s.reps ?? 0) === (L[0].reps ?? 0) + k * dr && (ex.type !== 'weight' || Math.abs((s.weight ?? 0) - (L[0].weight ?? 0) - k * dw) < 1e-6); });
+    const f = !(dr || dw) ? null : fits('up') ? 'up' : fits('ud') ? 'ud' : null; // gleichbleibende Sätze: keine Pyramide ablesbar
+    if (f) { p.f = f; p.r = dr; if (ex.type === 'weight') p.w = dw; }
+  }
+  return true;
+}
+const pyrInferAll = (t, ids) => { if (ids.map(id => exById(id) && pyrInfer(exById(id), t)).some(Boolean)) saveTrainings(); };
+const schemeSwitch = (on, act) => `<div class="card-flat scheme">
+    <div class="scheme-head"><span class="muted">Satzschema</span></div>
+    <div class="seg-switch">
+      <button class="${on ? '' : 'on'}" data-act="${act}" data-v="n">Normal</button>
+      <button class="${on ? 'on' : ''}" data-act="${act}" data-v="p">Pyramide</button>
+    </div>
+  </div>`;
+// Dropsätze gibt es in der Pyramide nur nach dem letzten Satz
+function pyrNormalize(c) {
+  const sets = c.entry.sets, last = sets[sets.length - 1]; if (!last) return;
+  sets.slice(0, -1).forEach(s => { if (s.drops?.length && !last.drops?.length) last.drops = s.drops; delete s.drops; });
+}
+function pyrHTML() {
+  const its = curItems(), grp = !!cur.items, ed = valuesEditable();
+  its.forEach(pyrNormalize);
+  const n = Math.max(1, ...its.map(c => c.entry.sets.length));
+  const cards = its.map((c, k) => pyrCard(c, k, ed, grp)).join('');
+  const ud = its.every(c => pyrOf(c.ex, c.entry)?.f === 'ud');
+  return `<div class="card-flat pyr-chart">
+      <div class="pyr-svg-wrap">${pyrChartSVG(its)}</div>
+      <div class="seg-switch pyr-form">
+        <button class="${ud ? '' : 'on'}" data-act="pyrForm" data-v="up">Eine Richtung</button>
+        <button class="${ud ? 'on' : ''}" data-act="pyrForm" data-v="ud">Hin und zurück</button>
+      </div>
+      <div class="pyr-step pyr-count"><span class="muted">${grp ? 'Runden' : 'Sätze'}</span>
+        <button class="step sm" data-act="pyrSets" data-d="-1" ${n <= 1 ? 'disabled' : ''} aria-label="weniger">−</button>
+        <b class="pyr-n">${n}</b>
+        <button class="step sm" data-act="pyrSets" data-d="1" aria-label="mehr">+</button></div>
+    </div>
+    ${grp ? `<div class="grp-box pyr-box">${cards}</div>` : cards}`;
+}
+function pyrCard(c, k, ed, grp) {
+  const { ex, entry } = c, s = entry.sets[0], inf = setInfo(ex, entry, 0), py = pyrOf(ex, entry) || defaultPyr(ex);
+  const last = entry.sets.length - 1, drops = entry.sets[last].drops || [], dis = ed ? '' : 'disabled';
+  const step = (key, v, unit) => `<div class="pyr-step"><span class="muted">${key === 'w' ? 'Gewicht' : 'Wdh.'} je Satz</span>
+    <button class="step sm" data-act="pyrStep" data-k="${key}" data-d="-1" aria-label="weniger">−</button>
+    <input class="pyr-in" type="number" step="any" data-bind="pyr" data-k="${key}" value="${v}" aria-label="${key === 'w' ? 'Gewicht' : 'Wiederholungen'} je Satz">${unit ? `<span class="muted">${unit}</span>` : ''}
+    <button class="step sm" data-act="pyrStep" data-k="${key}" data-d="1" aria-label="mehr">+</button></div>`;
+  return `<div class="set pyr-card" data-ex="${ex.id}" data-i="0">
+    <div class="set-head">${grp ? `<span class="sw s${k % 4 + 1}"></span><a class="round-ex" href="#/tr/${cur.trId}/ex/${ex.id}">${esc(ex.name)} <span class="chev">›</span></a>` : '<strong>Pyramide</strong>'}
+      ${ed && ex.type === 'weight' ? `<button class="chip" data-act="addDrop" data-i="${last}">+ Drop</button>` : ''}
+    </div>
+    ${ex.type === 'weight' ? `<div class="weight-row">
+      <label class="field inline"><span>Gewicht Satz 1 (kg)</span>
+        <input inputmode="decimal" autocomplete="off" data-bind="w" data-i="0" value="${esc(s.w ?? '')}" placeholder="${inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''}" ${dis}></label>
+      <span class="pct" data-pct="0">${pctText(ex, entry, inf.weight)}</span>
+    </div>` : ''}
+    <div class="weight-row reps-in">
+      <label class="field inline"><span>Wiederholungen Satz 1</span>
+        <input inputmode="numeric" autocomplete="off" data-bind="r" data-i="0" value="${esc(s.r ?? '')}" placeholder="${inf.reps}" ${dis}></label>
+      ${ed ? `<span class="rep-btns"><button class="step" data-act="rep" data-d="-1" data-i="0" aria-label="weniger">−</button>
+      <button class="step" data-act="rep" data-d="1" data-i="0" aria-label="mehr">+</button></span>` : ''}
+    </div>
+    ${ex.type === 'weight' ? step('w', py.w, 'kg') : ''}${step('r', py.r, '')}
+    ${drops.length ? `<div class="drops set" data-ex="${ex.id}" data-i="${last}"><small class="muted">Nach Satz ${last + 1}</small>${drops.map((_, j) => dropRow(ex, entry, last, j, ed)).join('')}</div>` : ''}
+  </div>`;
+}
+// Pyramiden-Diagramm: x = Sätze, y = Wiederholungen (Zahl über dem Balken), Gewichte darunter; Supersatz = ein Balken je Übung
+function pyrChartSVG(its) {
+  const n = Math.max(1, ...its.map(c => c.entry.sets.length)), m = its.length;
+  const data = its.map(c => c.entry.sets.map((_, i) => setInfo(c.ex, c.entry, i)));
+  const maxR = Math.max(1, ...data.flat().map(d => d.reps || 0));
+  const wRows = its.map((c, k) => k).filter(k => its[k].ex.type === 'weight');
+  // feste Breite (passt aufs iPhone); bei vielen Sätzen werden Balken schmaler und Beschriftungen knapper
+  const W = 320, many = n > 6, rowH = 13, top = 16, H = 92, base = top + H;
+  const padL = wRows.length && (m > 1 || many) ? 18 : 4, padR = 4;
+  const slot = (W - padL - padR) / n;
+  const inner = Math.min(slot - Math.max(3, slot * 0.22), m > 1 ? m * 18 : 30);
+  const gap = m > 1 ? Math.min(3, inner * 0.08) : 0, bw = (inner - (m - 1) * gap) / m;
+  const Ht = base + 16 + wRows.length * rowH + 4;
+  const x0 = i => padL + i * slot + (slot - inner) / 2, f1 = v => Math.round(v * 10) / 10;
+  let g = `<line class="pyr-axis" x1="${padL}" x2="${W - padR}" y1="${base}" y2="${base}"/>`;
+  for (let i = 0; i < n; i++) {
+    const cxm = f1(x0(i) + inner / 2);
+    g += `<text class="pyr-x" x="${cxm}" y="${base + 12}">${many ? i + 1 : `Satz ${i + 1}`}</text>`;
+    const same = m > 1 && data.every(dd => dd[i] && dd[i].reps === data[0][i]?.reps);
+    let topY = base;
+    its.forEach((c, k) => {
+      const d = data[k][i]; if (!d) return;
+      const x = f1(x0(i) + k * (bw + gap)), h = Math.round((d.reps || 0) / maxR * H), y = base - h, r = Math.min(3, h, bw / 2), b = f1(bw);
+      topY = Math.min(topY, y);
+      if (h > 0) g += `<path class="pyr-bar s${k % 4 + 1}${d.changed ? '' : ' ghost'}" d="M${x},${base}V${y + r}Q${x},${y} ${f1(x + r)},${y}H${f1(x + b - r)}Q${f1(x + b)},${y} ${f1(x + b)},${y + r}V${base}Z"><title>${esc(c.ex.name)}, Satz ${i + 1}: ${d.reps} Wdh.${d.weight != null && c.ex.type === 'weight' ? ` · ${fmtNum(d.weight)} kg` : ''}</title></path>`;
+      if (m === 1 || (!same && bw >= 11)) g += `<text class="pyr-val" x="${f1(x + bw / 2)}" y="${y - 3}">${d.reps ?? ''}</text>`;
+    });
+    if (same) g += `<text class="pyr-val" x="${cxm}" y="${topY - 3}">${data[0][i].reps ?? ''}</text>`; // gleiche Wdh. bei allen Übungen: eine Zahl
+    wRows.forEach((k, row) => {
+      const d = data[k][i]; if (!d || d.weight == null) return;
+      g += `<text class="pyr-w" x="${cxm}" y="${base + 16 + (row + 1) * rowH - 3}">${fmtNum(d.weight)}${many ? '' : ' kg'}</text>`;
+    });
+  }
+  // Zeilenbeginn: Farbe der Übung (Supersatz) bzw. Einheit
+  wRows.forEach((k, row) => {
+    const y = base + 16 + row * rowH;
+    if (m > 1) g += `<rect class="pyr-key s${k % 4 + 1}" x="2" y="${y + 2}" width="8" height="8" rx="2"/>`;
+    else if (many) g += `<text class="pyr-x" x="2" y="${y + rowH - 3}" style="text-anchor:start">kg</text>`;
+  });
+  return `<svg class="pyr-svg" viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Pyramide: Wiederholungen je Satz">${g}</svg>`;
+}
+const refreshPyrChart = () => { const w = $('#pyr .pyr-svg-wrap'); if (w) w.innerHTML = pyrChartSVG(curItems()); };
 
 // Übungen, die noch nicht in der Einheit sind (Auswahl für „+ Übung hinzufügen / hier einfügen“)
 function pickCandidates() {
@@ -1315,11 +1446,9 @@ function setCard(ex, entry, i, editable, struct = editable) {
   return struct ? swipeWrap(card, 'set',`data-i="${i}" data-ex="${ex.id}"`, '.set-head') : card;
 }
 const valuesEditable = () => cur.mode === 'training' || cur.mode === 'single';
-// kleines, dezentes „+“ zwischen zwei Einträgen (Übungen, Sätze, Runden)
-const insBtn = (act, pos, label) => `<button class="ins" data-act="${act}" data-pos="${pos}" aria-label="${label}" title="${label}"><span>+</span></button>`;
 const setsHTML = () => {
   const st = cur.mode !== 'view', ed = valuesEditable();
-  return cur.entry.sets.map((_, i) => (st && i > 0 ? insBtn('insSet', i, 'Satz hier einfügen') : '') + setCard(cur.ex, cur.entry, i, ed, st)).join('')
+  return cur.entry.sets.map((_, i) => setCard(cur.ex, cur.entry, i, ed, st)).join('')
     || '<p class="empty">Keine Sätze.</p>';
 };
 // Supersatz: Sätze nach Runden (Runde 1 = Satz 1 jeder Übung, …)
@@ -1329,8 +1458,7 @@ function roundsHTML() {
   const st = cur.mode !== 'view', ed = valuesEditable();
   let h = '';
   for (let r = 0; r < n; r++) {
-    if (st && r > 0) h += insBtn('insRound', r, 'Runde hier einfügen');
-    h += `<section class="round" data-i="${r}"><h3>Runde ${r + 1}</h3>
+    h +=`<section class="round" data-i="${r}"><h3>Runde ${r + 1}</h3>
       ${its.filter(c => r < c.entry.sets.length).map(c => `<a class="round-ex" href="#/tr/${cur.trId}/ex/${c.ex.id}">${esc(c.ex.name)} <span class="chev">›</span></a>
         ${setCard(c.ex, c.entry, r, ed, st)}`).join('')}
     </section>`;
@@ -1342,8 +1470,10 @@ function viewExercise(exId, trId) {
   const ex = exById(exId);
   if (!ex) return notFound();
   const d = draft();
+  const t0 = trId ? trById(trId) : null, grp = t0 ? groupOf(t0, exId, sessionExIds(t0, d)) : null;
+  if (t0 && !grp && t0.pyr?.[exId]) pyrInferAll(t0, [exId]);
   let mode = 'view', entry;
-  if (trId && d && d.trainingId === trId) {
+  if (t0 && !grp && d && d.trainingId === trId) {
     mode = 'training';
     if (!d.ex[exId]) { d.ex[exId] = newEntry(ex, trId); saveDraft(d); }
     entry = d.ex[exId];
@@ -1353,30 +1483,28 @@ function viewExercise(exId, trId) {
   } else {
     entry = newEntry(ex, trId);
     // aus einem Training ohne laufendes Training: sieht aus wie im Training, Satzanzahl/Satzschema planbar, Werte gesperrt
-    if (trId && trById(trId)) mode = 'plan';
+    if (t0 && !grp) mode = 'plan';
   }
   cur = { ex, entry, mode, trId };
   const editable = mode !== 'view';
-  const back = trId ? `#/tr/${trId}` : '#/';
+  // Übung eines Supersatzes: nur Übersicht, Sätze und Satzschema stehen auf der Supersatz-Seite
+  const back = grp ? `#/tr/${trId}/g/${grp.id}` : trId ? `#/tr/${trId}` : '#/';
   const mx = maxUsed(ex, entry);
-  // Diagramm-Filter: aus einem Training geöffnet = dieses Training, sonst „Alle“
-  if (ui.chartKey !== location.hash) { ui.chartKey = location.hash; ui.chartTr = trId ? (trById(trId)?.name ?? '') : ''; }
+  // Diagramm: im Training nur das dieses Trainings, auf der einzelnen Übungsseite Auswahl (Start: „Alle“)
+  if (t0) { ui.chartKey = location.hash; ui.chartTr = t0.name; }
+  else if (ui.chartKey !== location.hash) { ui.chartKey = location.hash; ui.chartTr = ''; }
   // alle Trainings, in denen die Übung vorkommt oder Einträge hat
-  const trNames = [...new Set([...(trId && trById(trId) ? [trById(trId).name] : []), ...state.trainings.filter(t => t.exercises.includes(exId)).map(t => t.name), ...exTrainings(exId)])];
+  const trNames = t0 ? [] : [...new Set([...state.trainings.filter(t => t.exercises.includes(exId)).map(t => t.name), ...exTrainings(exId)])];
   const chartNames = ex.type === 'weight' ? ['Gewichtsverlauf', 'Gesamtgewicht'] : ['Max. Wiederholungen', 'Summe Wiederholungen'];
   afterRender.push(drawCharts);
   // keine Bearbeiten-Seite: Name per Doppeltipp, Fotos in der Galerie, Löschen per Wischen auf der Startseite
   return `${header(ex.name, { back, rename: `ex:${exId}` })}
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
     ${ex.photo ? `<div class="photo-lg tappable" data-photo="${esc(ex.photo)}" data-act="openTitle" data-ex="${exId}" aria-label="Galerie öffnen"></div>` : ''}
-    ${mode === 'training' ? `<p class="pill">Training läuft · Werte werden beim Beenden gespeichert</p>` : ''}
+    ${mode === 'training' ? `<p class="pill">Training läuft</p>` : ''}
     ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
     ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
-    ${mode === 'view' && !trId ? '' : `<div class="actions">
-      ${mode === 'plan' ? `<p class="hint">Satzanzahl und Satzschema gelten für dieses Training. Werte trägst du ein, sobald das Training läuft.</p><a class="btn" href="${back}">Zurück zum Training</a>` : ''}
-      ${mode === 'single' ? '<button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button>' : ''}
-      ${mode === 'training' ? `<a class="btn primary" href="${back}">Zurück zum Training</a>` : ''}
-    </div>`}
+    ${mode === 'single' ? '<div class="actions"><button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button></div>' : ''}
     <section class="charts">
       <div class="ranges time" role="group" aria-label="Zeitraum">
         ${[['3m', '3 Monate'], ['6m', '6 Monate'], ['1y', '1 Jahr'], ['2y', '2 Jahre'], ['all', 'Gesamt']]
@@ -1402,10 +1530,10 @@ function entryHTML(ex, entry, trId, mx) {
         <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}" ${cur.mode === 'plan' ? 'disabled' : ''}></label>
       <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
     </div>` : ''}
-    ${trId && trById(trId) ? schemeBox(ex, trById(trId)) : ''}
-    <div id="sets" data-setsort="sets">${setsHTML()}</div>
-    ${entry.sets.length > 1 ? '<p class="hint sort-hint">Satz an der Kopfzeile lange drücken und ziehen, um ihn zu verschieben. Lange zwischen zwei Sätzen drücken fügt dort einen ein.</p>' : ''}
-    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`;
+    ${trId && trById(trId) ? schemeSwitch(!!pyrOf(ex, entry), 'scheme') : ''}
+    ${pyrOf(ex, entry) ? `<div id="pyr">${pyrHTML()}</div>`
+      : `<div id="sets" data-setsort="sets">${setsHTML()}</div>
+    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`}`;
 }
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
 function highlightsHTML(ex, trId) {
@@ -1430,23 +1558,6 @@ function highlightsHTML(ex, trId) {
   tiles.push(tile('Trainings', `${ss.length}`, tr ? `davon ${nTr} in „${esc(tr)}“` : ss.length ? `zuletzt ${fmtD(ss[ss.length - 1])}` : ''));
   return `<div class="highlights">${tiles.join('')}</div>`;
 }
-// Satzschema dieser Übung im Training: normal oder Pyramide (mit Stufe je Satz)
-function schemeBox(ex, t) {
-  const py = t.pyr?.[ex.id];
-  const stepper = (k, v, unit) => `<div class="pyr-step"><span class="muted">${k === 'w' ? 'Gewicht' : 'Wdh.'} je Satz</span>
-    <button class="step sm" data-act="pyrStep" data-k="${k}" data-d="-1" aria-label="weniger">−</button>
-    <input class="pyr-in" type="number" step="any" data-bind="pyr" data-k="${k}" value="${v}" aria-label="${k === 'w' ? 'Gewicht' : 'Wiederholungen'} je Satz">${unit ? `<span class="muted">${unit}</span>` : ''}
-    <button class="step sm" data-act="pyrStep" data-k="${k}" data-d="1" aria-label="mehr">+</button></div>`;
-  return `<div class="card-flat scheme">
-    <div class="scheme-head"><span class="muted">Satzschema in „${esc(t.name)}“</span></div>
-    <div class="seg-switch">
-      <button class="${py ? '' : 'on'}" data-act="scheme" data-v="n">Normal</button>
-      <button class="${py ? 'on' : ''}" data-act="scheme" data-v="p">Pyramide</button>
-    </div>
-    ${py ? `${ex.type === 'weight' ? stepper('w', py.w, 'kg') : ''}${stepper('r', py.r, '')}
-      <small class="muted">Neue Sätze gehen automatisch eine Stufe weiter. Werte vom letzten Mal haben Vorrang.</small>` : ''}
-  </div>`;
-}
 // Teil-Updates innerhalb einer Satzkarte (Fokus bleibt erhalten)
 function updateSetUI(c, i) {
   const card = $(setSel(c, i));
@@ -1466,7 +1577,7 @@ function updateSetUI(c, i) {
   });
 }
 // ab Satz i alles aktualisieren (Pyramiden- und Drop-Vorschläge hängen vom Satz davor ab)
-const updateSetsFrom = (c, i) => { for (let j = i; j < c.entry.sets.length; j++) updateSetUI(c, j); };
+const updateSetsFrom = (c, i) => { for (let j = i; j < c.entry.sets.length; j++) updateSetUI(c, j); refreshPyrChart(); };
 function persistEntry() {
   if (cur?.mode === 'plan') { // Planung: nur die Satzanzahl je Übung in diesem Training merken
     const t = trById(cur.trId); if (!t) return;
@@ -1482,9 +1593,9 @@ function persistEntry() {
   saveDraft(d);
 }
 function rerenderSets() {
-  if (cur.items) { $('#rounds').innerHTML = roundsHTML(); const b = $('[data-act=delRound]'); if (b) b.disabled = !curItems().some(c => c.entry.sets.length > 1); return; }
+  const p = $('#pyr'); if (p) { p.innerHTML = pyrHTML(); return; }
+  if (cur.items) { $('#rounds').innerHTML = roundsHTML(); return; }
   $('#sets').innerHTML = setsHTML();
-  const b = $('[data-act=delLastSet]'); if (b) b.disabled = cur.entry.sets.length <= 1;
 }
 
 // =====================================================================
@@ -1665,7 +1776,6 @@ const ACTIONS = {
   },
   // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
   openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
-  insEx(el) { ACTIONS.openPicker(el); },
   closePicker() { ui.picker = false; render(); },
   pick(el) {
     const p = ui.picker; const t = p && trById(p.trId); if (!t) return;
@@ -1695,8 +1805,6 @@ const ACTIONS = {
 
   // Sätze: ein neuer Satz übernimmt die Werte des Satzes darüber (fest bleibt fest, grau bleibt grau)
   addSet() { addSetTo(cur); persistEntry(); rerenderSets(); refreshMaxUI(); },
-  insSet(el) { insertSetAt(cur, +el.dataset.pos); persistEntry(); rerenderSets(); refreshMaxUI(); },
-  insRound(el) { const pos = +el.dataset.pos; curItems().forEach(c => insertSetAt(c, Math.min(pos, c.entry.sets.length))); persistEntry(); rerenderSets(); refreshMaxUI(); },
   // Supersatz: Runde = je Übung ein Satz
   addRound() { curItems().forEach(addSetTo); persistEntry(); rerenderSets(); refreshMaxUI(); },
   // Dropsätze
@@ -1720,12 +1828,35 @@ const ACTIONS = {
   scheme(el) {
     const t = trById(cur.trId); if (!t) return;
     t.pyr ||= {};
-    if (el.dataset.v === 'p') t.pyr[cur.ex.id] ||= { w: cur.ex.type === 'weight' ? 5 : 0, r: -2 };
+    if (el.dataset.v === 'p') { if (!t.pyr[cur.ex.id]) newPyr(cur.ex, t); }
     else delete t.pyr[cur.ex.id];
     saveTrainings(); render();
   },
+  // Supersatz: ein Schalter für alle Übungen der Gruppe
+  grpScheme(el) {
+    const t = trById(cur.trId); if (!t) return;
+    t.pyr ||= {};
+    for (const c of curItems()) { if (el.dataset.v === 'p') { if (!t.pyr[c.ex.id]) newPyr(c.ex, t); } else delete t.pyr[c.ex.id]; }
+    saveTrainings(); render();
+  },
+  // Pyramide: Satz- bzw. Rundenzahl; Drops bleiben am letzten Satz
+  pyrSets(el) {
+    const dd = +el.dataset.d;
+    for (const c of curItems()) {
+      const sets = c.entry.sets;
+      if (dd > 0) { const dr = sets[sets.length - 1]?.drops; addSetTo(c); if (dr) { sets[sets.length - 1].drops = dr; delete sets[sets.length - 2].drops; } }
+      else if (sets.length > 1) { const dr = sets.pop().drops; if (dr) sets[sets.length - 1].drops = dr; }
+    }
+    persistEntry(); rerenderSets(); refreshMaxUI();
+  },
+  // Pyramide: Form für alle Übungen der Seite (eine Richtung / hin und zurück)
+  pyrForm(el) {
+    const t = trById(cur.trId); if (!t) return;
+    for (const c of curItems()) { const p = t.pyr?.[c.ex.id]; if (p) p.f = el.dataset.v; }
+    saveTrainings(); rerenderSets(); refreshMaxUI();
+  },
   pyrStep(el) {
-    const p = trById(cur.trId)?.pyr?.[cur.ex.id]; if (!p) return;
+    const c = cx(el), p = trById(cur.trId)?.pyr?.[c.ex.id]; if (!p) return;
     const k = el.dataset.k;
     p[k] = Math.round((p[k] + +el.dataset.d * (k === 'w' ? 2.5 : 1)) * 100) / 100;
     saveTrainings(); render();
@@ -1749,7 +1880,7 @@ const ACTIONS = {
   },
   chartSwitch(el) {
     ui.chart = el.dataset.c; localStorage.setItem(LS.chart, ui.chart);
-    $$('.seg-switch button').forEach(b => b.classList.toggle('on', b === el)); drawCharts();
+    $$('button', el.closest('.seg-switch')).forEach(b => b.classList.toggle('on', b === el)); drawCharts();
   },
   chartTr(el) { ui.chartTr = el.dataset.n; $$('.tr-filter .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
   rep(el) {
@@ -1931,11 +2062,11 @@ const BIND = {
   desc(el) { autoGrow(el); },
   // Pyramide: Stufe je Satz direkt eintippen (Vorschläge der Sätze passen sich sofort an)
   pyr(el) {
-    const p = trById(cur.trId)?.pyr?.[cur.ex.id]; if (!p) return;
+    const c = cx(el), p = trById(cur.trId)?.pyr?.[c.ex.id]; if (!p) return;
     const v = parseFloat(String(el.value).replace(',', '.'));
     if (!Number.isFinite(v)) return;
     p[el.dataset.k] = Math.round(v * 100) / 100;
-    saveTrainings(); updateSetsFrom(cur, 0); refreshMaxUI();
+    saveTrainings(); updateSetsFrom(c, 0); refreshMaxUI();
   },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (ui.sync) { ui.sync = false; render(); } if (f) importExcel(f); },
   async media(el) {
@@ -1959,7 +2090,6 @@ const BIND = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  if (el.classList.contains('ins') && !el.classList.contains('show')) return; // „+“ erst nach langem Drücken
   const fn = ACTIONS[el.dataset.act];
   if (!fn) return;
   e.preventDefault();
@@ -2114,48 +2244,22 @@ function swipeEnd(e) {
   else { s.c.style.transform = ''; s.w.classList.remove('open'); if (openSwipe === s.w) openSwipe = null; }
 }
 
-// ---------- Einfügen: langes Drücken in die Lücke zwischen zwei Einträgen lässt ein dezentes „+“ erscheinen
-let insPress = null; // { el, x, y, timer, fired }
-function insStart(target, x, y) {
-  insPress = null;
-  const el = target.closest('.ins');
-  if (!el || el.classList.contains('show')) return;
-  const p = { el, x, y, fired: false };
-  p.timer = setTimeout(() => {
-    $$('.ins.show').forEach(b => b.classList.remove('show'));
-    el.classList.add('show'); p.fired = true;
-    try { if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(10); } catch { /* egal */ }
-  }, LONG_PRESS_MS);
-  insPress = p;
-}
-function insMove(x, y) {
-  const p = insPress;
-  if (p && !p.fired && (Math.abs(x - p.x) > 8 || Math.abs(y - p.y) > 8)) { clearTimeout(p.timer); insPress = null; }
-}
-function insEnd() {
-  const p = insPress; insPress = null; if (!p) return;
-  clearTimeout(p.timer);
-  if (p.fired) { blockClick = true; setTimeout(() => { blockClick = false; }, 400); } // Loslassen ist noch kein Antippen
-}
-
-const pStart = (t, x, y) => { swipeStart(t, x, y); dragStart(t, x, y); insStart(t, x, y); };
-const pMove = (e, x, y) => { dragMove(e, x, y); swipeMove(e, x, y); insMove(x, y); };
-const pEnd = e => { swipeEnd(e); dragStop(e); insEnd(); };
+const pStart = (t, x, y) => { swipeStart(t, x, y); dragStart(t, x, y); };
+const pMove = (e, x, y) => { dragMove(e, x, y); swipeMove(e, x, y); };
+const pEnd = e => { swipeEnd(e); dragStop(e); };
 document.addEventListener('touchstart', e => { if (e.touches.length === 1) pStart(e.target, e.touches[0].clientX, e.touches[0].clientY); else { dragStop(); sw = null; } }, { passive: true });
 document.addEventListener('touchmove', e => pMove(e, e.touches[0].clientX, e.touches[0].clientY), { passive: false });
 document.addEventListener('touchend', pEnd, { passive: false });
-document.addEventListener('touchcancel', () => { dragStop(); sw = null; if (insPress) { clearTimeout(insPress.timer); insPress = null; } });
+document.addEventListener('touchcancel', () => { dragStop(); sw = null; });
 document.addEventListener('mousedown', e => { if (e.button === 0) pStart(e.target, e.clientX, e.clientY); });
 document.addEventListener('mousemove', e => { if (e.buttons & 1) pMove(e, e.clientX, e.clientY); });
 document.addEventListener('mouseup', pEnd);
 document.addEventListener('click', e => {
-  const shown = document.querySelector('.ins.show');                // aufgeklapptes „+“ verstecken, wenn woanders getippt wird
-  if (shown && !e.target.closest('.ins.show')) shown.classList.remove('show');
   if (e.target.closest('.swipe-del')) return;                      // „Löschen“ antippen
   if (blockClick) { e.preventDefault(); e.stopPropagation(); blockClick = false; return; }
   if (openSwipe) { e.preventDefault(); e.stopPropagation(); closeSwipe(); } // Tippen woanders klappt nur zu
 }, true);
-document.addEventListener('contextmenu', e => { if (e.target.closest(ITEM) || e.target.closest('.ins')) e.preventDefault(); });
+document.addEventListener('contextmenu', e => { if (e.target.closest(ITEM)) e.preventDefault(); });
 document.addEventListener('dragstart', e => { if (e.target.closest && e.target.closest('[data-sortable]')) e.preventDefault(); });
 
 window.addEventListener('hashchange', () => {
