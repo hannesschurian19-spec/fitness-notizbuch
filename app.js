@@ -754,8 +754,8 @@ document.addEventListener('keydown', e => {
 // drops = Dropsätze direkt nach dem Satz: [{ w, r }] (leer = grauer Vorschlag)
 const newSet = () => ({ w: null, r: null, ok: false });
 const newDrop = () => ({ w: null, r: null });
-const DROP_FACTOR = 0.8; // Vorschlag für einen Drop: 20 % leichter
-const dropWeight = w => { const v = Math.round(w * DROP_FACTOR / 2.5) * 2.5; return v > 0 ? v : Math.round(w * DROP_FACTOR * 2) / 2; };
+// Vorschlag für Drop k (0 = erster): Satzgewicht / (k + 2), also 1. Drop die Hälfte, 2. Drop ein Drittel …; auf 2,5 kg gerundet
+const dropWeight = (w, k = 0) => { const raw = w / (k + 2), v = Math.round(raw / 2.5) * 2.5; return v > 0 ? v : Math.round(raw * 2) / 2; };
 const clampReps = (ex, v) => Math.max(0, v);
 // eingetippte Wiederholungen: leer/ungültig = kein Eintrag (grauer Vorschlag gilt)
 const toReps = v => { const n = parseInt(String(v).trim(), 10); return n >= 0 ? n : null; };
@@ -849,15 +849,13 @@ function setInfoBase(ex, entry, i) {
     ghostR: s.r == null && !s.ok,
   };
 }
-// Werte eines Dropsatzes: Gewicht eingetragen, sonst vom letzten Mal, sonst 20 % leichter als davor;
-// Wiederholungen eingetragen, sonst wie der Satz darüber
+// Werte eines Dropsatzes: Gewicht eingestellt (−/+ oder eingetippt), sonst Satzgewicht / (Drop-Nr. + 1);
+// Wiederholungen immer wie der Satz
 function dropInfo(ex, entry, i, k) {
-  const d = entry.sets[i].drops[k];
-  const prev = k ? dropInfo(ex, entry, i, k - 1) : setInfo(ex, entry, i);
-  const ph = d.g ?? lastSets(ex.id, entryTr(entry))[i]?.drops?.[k]
-    ?? (prev.weight != null ? { weight: dropWeight(prev.weight), reps: prev.reps } : null);
+  const d = entry.sets[i].drops[k], set = setInfo(ex, entry, i);
+  const sug = set.weight != null ? dropWeight(set.weight, k) : null;
   const wTyped = parseNum(d.w);
-  return { ph, weight: wTyped ?? ph?.weight ?? null, reps: d.r ?? prev.reps, ghostW: wTyped == null, ghostR: d.r == null };
+  return { ph: sug != null ? { weight: sug, reps: set.reps } : null, weight: wTyped ?? sug, reps: set.reps, ghostW: wTyped == null, ghostR: false };
 }
 // Schwerstes Gewicht der geänderten Sätze dieser Eingabe
 function bestSetWeight(ex, entry) {
@@ -987,6 +985,7 @@ function viewSync() {
   </div>`;
 }
 // ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
+const DROP_HELP = '„+ Drop“ hängt einen Dropsatz an: Gewicht = Satzgewicht ÷ (Drop-Nummer + 1), also 1. Drop die Hälfte, 2. Drop ein Drittel. −/+ ändert das Gewicht um 2,5 kg, die Wiederholungen sind immer die des Satzes. Nach links wischen über die Drop-Zeile löscht ihn.';
 // Begriffe: stehen in jedem Helpcenter-Fenster unten
 const HELP_TERMS = `<ul class="help-terms">
   <li><b>Supersatz:</b> zwei oder mehr Übungen ohne Pause im Wechsel. Eine Runde = je ein Satz jeder Übung, erst danach kommt die Pause.</li>
@@ -1018,6 +1017,7 @@ function helpContent() {
         'Das Diagramm zeigt je Runde die Wiederholungen, jede Übung in eigener Farbe (Legende darunter).',
         '„Spitze −/+“ ändert die höchste Wiederholungszahl um 1, das sind 2 Runden mehr oder weniger.',
         'Im Kasten darunter steht je Übung eine Karte. Bei Gewichtsübungen legst du dort einmalig das Gewicht für alle Runden fest, „+ Drop“ hängt Dropsätze nach der letzten Runde an.',
+        DROP_HELP,
       ] : [
         'Jede Runde steht in einem farbigen Kasten, darin je Übung eine Satzkarte.',
         '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
@@ -1032,13 +1032,13 @@ function helpContent() {
     const sets = py ? [
       'Satzschema Pyramide: Satz 1 hat 1 Wiederholung, Satz 2 hat 2 usw. bis zur Spitze und wieder zurück (z. B. 1 … 5 … 1). Das Diagramm zeigt die Wiederholungen je Satz.',
       '„Spitze −/+“ ändert die höchste Wiederholungszahl um 1, das sind 2 Sätze mehr oder weniger.',
-      ...(bw ? [] : ['In der Karte „Pyramide“ legst du einmalig das Gewicht für alle Sätze fest. „+ Drop“ hängt Dropsätze nach dem letzten Satz an.']),
+      ...(bw ? [] : ['In der Karte „Pyramide“ legst du einmalig das Gewicht für alle Sätze fest. „+ Drop“ hängt Dropsätze nach dem letzten Satz an.', DROP_HELP]),
     ] : [
       bw ? 'Je Satz trägst du die Wiederholungen ein (−/+ zählt schnell hoch oder runter).'
         : 'Je Satz trägst du Gewicht und Wiederholungen ein, „% vom Max“ rechnet die App aus. −/+ ändert die Wiederholungen.',
       '„+ Satz hinzufügen“ hängt unten einen Satz an (mit den Werten des letzten Satzes).',
       'Kopfzeile „Satz …“ lange drücken und ziehen verschiebt, nach links wischen löscht den Satz.',
-      ...(bw ? [] : ['„+ Drop“ hängt einen Dropsatz an (20 % leichter, gleiche Wiederholungen).']),
+      ...(bw ? [] : [DROP_HELP]),
     ];
     const scheme = 'Satzschema „Normal | Pyramide“ gilt nur für dieses Training.';
     const chart = 'Der Graph zeigt nur die Werte dieses Trainings.';
@@ -1051,7 +1051,7 @@ function helpContent() {
       ...sets, 'Graue Werte sind vom letzten Mal.', '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten, „Abbrechen“ verwirft sie.'])];
     if (m === 'plan') return ['Du befindest dich auf der <b>Übungsseite</b> in der Planung eines Trainings. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.', li([
       scheme, ...(py ? sets : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.',
-        ...(bw ? [] : ['„+ Drop“ plant einen Dropsatz nach diesem Satz, ✕ entfernt ihn.'])]),
+        ...(bw ? [] : ['„+ Drop“ plant einen Dropsatz nach diesem Satz, nach links wischen über die Drop-Zeile entfernt ihn.'])]),
       'Satzanzahl, Satzschema und Dropsätze gelten nur für dieses Training.',
       'Die Werte trägst du ein, sobald das Training läuft.', chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
     if (t) return ['Du befindest dich auf der <b>Übungsseite</b> einer Übung aus einem Supersatz. Sie zeigt nur die Übersicht, Sätze und Satzschema stellst du auf der Supersatz-Seite ein.', li([
@@ -1269,10 +1269,10 @@ function viewGroup(trId, gid) {
   <main class="exercise editing">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
     ${running ? '<p class="pill">Training läuft</p>' : ''}
-    ${schemeSwitch(pyr, 'grpScheme')}
     ${pyr ? `<div id="pyr">${pyrHTML()}</div>`
       : `<div id="rounds" data-setsort="rounds">${roundsHTML()}</div>
     <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>`}
+    ${schemeSwitch(pyr, 'grpScheme')}
   </main>`;
 }
 // ---------- Pyramide: immer hin und zurück mit einfacher Spitze (1, 2 … Spitze … 2, 1), Gewicht einmalig je Übung
@@ -1401,20 +1401,19 @@ function viewNewEx() {
 const curItems = () => cur?.items ? Object.values(cur.items) : cur ? [cur] : [];
 const cx = el => { const c = el.closest('[data-ex]'); return (c && cur.items?.[c.dataset.ex]) || cur; };
 const setSel = (c, i) => `.set[data-ex="${c.ex.id}"][data-i="${i}"]`;
-// struct = Drop entfernen erlaubt (auch beim Planen), editable = Werte eintragbar
+// Drop-Zeile: Gewicht mit −/+ (Wiederholungen = die des Satzes); struct = per Wischen löschbar (auch beim Planen), editable = Gewicht änderbar
 function dropRow(ex, entry, i, k, editable, struct = editable) {
   const d = entry.sets[i].drops[k], di = dropInfo(ex, entry, i, k);
   // Drops werden immer mit ihrem Satz gespeichert, deshalb sind die Vorschläge dunkel (= übernommen)
-  return `<div class="drop-row" data-k="${k}">
-    <span class="drop-lbl">↳ Drop ${k + 1}</span>
+  const row = `<div class="drop-row" data-k="${k}">
+    <span class="drop-lbl">↳ Drop ${k + 1} <small class="drop-reps">× ${di.reps} Wdh.</small></span>
     <input class="confirmed dw" inputmode="decimal" autocomplete="off" data-bind="dw" data-i="${i}" data-k="${k}" value="${esc(d.w ?? '')}"
       placeholder="${di.ph?.weight != null ? fmtNum(di.ph.weight) : ''}" aria-label="Gewicht Drop ${k + 1} in kg" ${editable ? '' : 'disabled'}>
-    <input class="confirmed dr" inputmode="numeric" autocomplete="off" data-bind="dr" data-i="${i}" data-k="${k}" value="${esc(d.r ?? '')}"
-      placeholder="${di.reps}" aria-label="Wiederholungen Drop ${k + 1}" ${editable ? '' : 'disabled'}>
-    ${editable ? `<button class="step sm" data-act="dropRep" data-d="-1" data-i="${i}" data-k="${k}" aria-label="weniger">−</button>
-    <button class="step sm" data-act="dropRep" data-d="1" data-i="${i}" data-k="${k}" aria-label="mehr">+</button>` : ''}
-    ${struct ? `<button class="icon-btn small" data-act="delDrop" data-i="${i}" data-k="${k}" aria-label="Drop entfernen">✕</button>` : ''}
+    <span class="muted drop-unit">kg</span>
+    ${editable ? `<button class="step sm" data-act="dropW" data-d="-1" data-i="${i}" data-k="${k}" aria-label="leichter">−</button>
+    <button class="step sm" data-act="dropW" data-d="1" data-i="${i}" data-k="${k}" aria-label="schwerer">+</button>` : ''}
   </div>`;
+  return struct ? swipeWrap(row, 'drop', `data-i="${i}" data-k="${k}"`) : row;
 }
 // editable = Werte eintragbar (laufendes Training, Einzelerfassung); struct = Sätze hinzufügen/löschen/verschieben (auch beim Planen)
 function setCard(ex, entry, i, editable, struct = editable) {
@@ -1527,10 +1526,10 @@ function entryHTML(ex, entry, trId, mx) {
         <input inputmode="decimal" autocomplete="off" data-bind="max" value="${esc(entry.max ?? '')}" placeholder="${mx != null ? fmtNum(mx) : '–'}" ${cur.mode === 'plan' ? 'disabled' : ''}></label>
       <small class="muted max-note" id="maxnote">${maxNote(ex, entry)}</small>
     </div>` : ''}
-    ${trId && trById(trId) ? schemeSwitch(!!pyrOf(ex, entry), 'scheme') : ''}
     ${pyrOf(ex, entry) ? `<div id="pyr">${pyrHTML()}</div>`
       : `<div id="sets" data-setsort="sets">${setsHTML()}</div>
-    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`}`;
+    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`}
+    ${trId && trById(trId) ? schemeSwitch(!!pyrOf(ex, entry), 'scheme') : ''}`;
 }
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
 function highlightsHTML(ex, trId) {
@@ -1569,8 +1568,7 @@ function updateSetUI(c, i) {
     const row = $(`.drop-row[data-k="${k}"]`, card); if (!row) return;
     const di = dropInfo(c.ex, c.entry, i, k);
     $('input.dw', row).placeholder = di.ph?.weight != null ? fmtNum(di.ph.weight) : '';
-    const dr = $('input.dr', row); dr.placeholder = di.reps;
-    if (document.activeElement !== dr) dr.value = c.entry.sets[i].drops[k].r ?? '';
+    const rp = $('.drop-reps', row); if (rp) rp.textContent = `× ${di.reps} Wdh.`;
   });
 }
 // ab Satz i alles aktualisieren (Pyramiden- und Drop-Vorschläge hängen vom Satz davor ab)
@@ -1813,16 +1811,12 @@ const ACTIONS = {
     const c = cx(el), s = c.entry.sets[+el.dataset.i];
     (s.drops ||= []).push(newDrop()); persistEntry(); rerenderSets();
   },
-  delDrop(el) {
-    const c = cx(el), s = c.entry.sets[+el.dataset.i];
-    s.drops.splice(+el.dataset.k, 1); if (!s.drops.length) delete s.drops;
-    persistEntry(); rerenderSets();
-  },
-  dropRep(el) {
+  // Drop-Gewicht ±2,5 kg (ab dem Vorschlag bzw. dem eingestellten Wert)
+  dropW(el) {
     const c = cx(el), i = +el.dataset.i, k = +el.dataset.k;
-    const d = c.entry.sets[i].drops[k];
-    d.r = Math.max(0, dropInfo(c.ex, c.entry, i, k).reps + +el.dataset.d);
-    const dr = $(`${setSel(c, i)} .drop-row[data-k="${k}"] input.dr`); if (dr) dr.value = d.r;
+    const d = c.entry.sets[i].drops[k], cur0 = dropInfo(c.ex, c.entry, i, k).weight ?? 0;
+    d.w = fmtNum(Math.max(0, Math.round((cur0 + +el.dataset.d * 2.5) * 100) / 100));
+    const dw = $(`${setSel(c, i)} .drop-row[data-k="${k}"] input.dw`); if (dw) dw.value = d.w;
     persistEntry(); updateSetUI(c, i);
   },
   // Satzschema der Übung im Training: normal oder Pyramide
@@ -1926,6 +1920,11 @@ const ACTIONS = {
       const t = trById(w.closest('[data-sortable]').dataset.sortable);
       t.groups = (t.groups || []).filter(g => `g:${g.id}` !== id);
       saveTrainings(); toast('Supersatz getrennt'); render();
+    }
+    else if (kind === 'drop') {
+      const c = cx(w), s = c.entry.sets[+w.dataset.i];
+      s.drops.splice(+w.dataset.k, 1); if (!s.drops.length) delete s.drops;
+      persistEntry(); rerenderSets();
     }
     else if (kind === 'set') {
       const c = cx(w);
@@ -2059,7 +2058,6 @@ const BIND = {
   },
   w(el) { const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i]; s.w = el.value; s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI(); },
   r(el) { const c = cx(el), i = +el.dataset.i, s = c.entry.sets[i]; s.r = toReps(el.value); s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI(); },
-  dr(el) { const c = cx(el), i = +el.dataset.i; c.entry.sets[i].drops[+el.dataset.k].r = toReps(el.value); persistEntry(); updateSetUI(c, i); },
   dw(el) { const c = cx(el), i = +el.dataset.i; c.entry.sets[i].drops[+el.dataset.k].w = el.value; persistEntry(); updateSetUI(c, i); },
   max(el) { cur.entry.max = el.value; persistEntry(); updateSetsFrom(cur, 0); refreshMaxUI(); },
   grpSel(el) { const g = ui.grpPick; g.sel = el.checked ? [...new Set([...g.sel, el.value])] : g.sel.filter(x => x !== el.value); },

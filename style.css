@@ -255,8 +255,12 @@ body.viewer-open { overflow: hidden; }
 .drop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .drop-lbl { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
 .drop-row input { min-width: 0; min-height: 38px; padding: 6px 8px; font-weight: 600; text-align: right; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-.drop-row input.dw { width: 68px; }
-.drop-row input.dr { width: 46px; }
+.drop-row input.dw { width: 72px; }
+.drop-reps { margin-left: 4px; font-size: 12px; }
+.drop-unit { font-size: 13px; margin: 0 2px 0 -2px; }
+/* Drop per Wischen löschen: Zeile deckt den roten Knopf ab */
+.swipe[data-kind=drop] { margin-bottom: 6px; border-radius: 8px; }
+.swipe[data-kind=drop] > .drop-row { margin-bottom: 0; background: var(--surface); }
 .drop-row input:disabled { background: var(--surface-2); }
 .drop-head { display: flex; gap: 6px; font-size: 11px; color: var(--muted); }
 /* Wiederholungen als Zahlenfeld mit − / + */
@@ -264,7 +268,6 @@ body.viewer-open { overflow: hidden; }
 .rep-btns { display: flex; gap: 6px; flex: none; }
 .rep-btns .step { box-sizing: border-box; height: 48px; width: 48px; } /* gleiche Höhe wie das Zahlenfeld */
 .step.sm { width: 34px; height: 34px; font-size: 18px; flex: none; }
-.drop-row .icon-btn.small { width: 28px; }
 /* Satzschema / Pyramide */
 .scheme .seg-switch { margin: 6px 0 8px; }
 .scheme-head { font-size: 13px; }
