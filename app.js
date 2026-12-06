@@ -375,7 +375,7 @@ function normalizeTrainings(list) {
     id: String(t.id), name: String(t.name || 'Training'), desc: String(t.desc || ''),
     exercises: Array.isArray(t.exercises) ? t.exercises.map(String) : [],
     sets: t.sets && typeof t.sets === 'object' ? { ...t.sets } : {}, // Satzanzahl je Übung in diesem Training
-    pyr: t.pyr && typeof t.pyr === 'object' ? { ...t.pyr } : {},     // Pyramide je Übung: { w: kg je Satz, r: Wdh. je Satz }
+    pyr: t.pyr && typeof t.pyr === 'object' ? { ...t.pyr } : {},     // Pyramide je Übung: Schlüssel vorhanden = an
     groups: Array.isArray(t.groups) ? t.groups.filter(g => g && Array.isArray(g.ex) && g.ex.length > 1).map(g => ({ id: String(g.id || uid()), ex: g.ex.map(String) })) : [],
   }));
 }
@@ -385,7 +385,7 @@ function trainingsSheet() {
   const aoa = [['ID', 'Name', 'Übungs-IDs', 'Übungen', 'Beschreibung', 'Sätze', 'Pyramide', 'Supersätze'],
     ...state.trainings.map(t => [t.id, t.name, t.exercises.join(','), t.exercises.map(nm).filter(Boolean).join(', '), t.desc || '',
       Object.entries(t.sets || {}).filter(([id, n]) => exById(id) && n > 0).map(([id, n]) => `${nm(id)}=${n}`).join(', '),
-      Object.entries(t.pyr || {}).filter(([id]) => exById(id)).map(([id, p]) => `${nm(id)}=${signed(p.w)}/${signed(p.r)}${p.f ? `/${p.f === 'ud' ? 'hz' : 'e'}` : ''}`).join(', '),
+      Object.keys(t.pyr || {}).filter(id => exById(id)).map(id => `${nm(id)}=ja`).join(', '),
       (t.groups || []).map(g => g.ex.map(nm).filter(Boolean)).filter(l => l.length > 1).map(l => l.join(' + ')).join('; ')])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }, { wch: 50 }];
@@ -412,14 +412,10 @@ function parseSetList(s, exercises) {
   for (const [id, v] of parseNameList(s, exercises)) { const n = parseInt(v, 10); if (n > 0) out[id] = n; }
   return out;
 }
-// „Kniebeugen LH=+5/-2“ -> { exId: { w: 5, r: -2 } }
+// „Klimmzüge=ja, Dips Brust=ja“ -> { exId: {} } (Pyramide an; ältere Werte wie „+5/-2/hz“ zählen ebenfalls als „an“)
 function parsePyrList(s, exercises) {
   const out = {};
-  for (const [id, v] of parseNameList(s, exercises)) {
-    const [w, r, f] = v.split('/').map(x => x.trim());
-    out[id] = { w: parseNum(w) ?? 0, r: parseInt(r, 10) || 0 };
-    if (f) out[id].f = f.toLowerCase() === 'hz' ? 'ud' : 'up'; // Form: hz = hin und zurück, e = eine Richtung (fehlt = alt)
-  }
+  for (const [id, v] of parseNameList(s, exercises)) if (!/^(nein|0|)$/i.test(v.trim())) out[id] = {};
   return out;
 }
 // „A + B + C; D + E“ -> [{ id, ex: [idA, idB, idC] }, ...]
@@ -773,14 +769,14 @@ function newEntry(ex, trId = null) {
   return { max: '', trId, sets };
 }
 // Neuer Satz übernimmt die Werte des Satzes darüber (fest bleibt fest, grau bleibt grau),
-// bei Pyramide eine Stufe weiter; Dropsätze werden mit übernommen
+// Dropsätze werden mit übernommen
 function addSetTo(c) {
   const { ex, entry } = c, sets = entry.sets, n = sets.length;
   const s = newSet();
   if (n) {
-    const inf = setInfo(ex, entry, n - 1), py = pyrOf(ex, entry);
+    if (pyrOf(ex, entry)) { sets.push(s); return; } // Pyramide: Werte rechnet setInfo aus Satz 1
+    const inf = setInfo(ex, entry, n - 1);
     const vals = { weight: inf.weight, reps: inf.reps };
-    if (py) { vals.weight = vals.weight != null ? Math.max(0, vals.weight + py.w) : null; vals.reps = clampReps(ex, vals.reps + py.r); }
     if (inf.changed) { s.w = ex.type === 'weight' && vals.weight != null ? fmtNum(vals.weight) : null; s.r = vals.reps; }
     else s.g = vals;
     if (sets[n - 1].drops?.length) s.drops = sets[n - 1].drops.map(newDrop);
@@ -807,15 +803,16 @@ function setCountOp(ex, entry) {
   return n > 0 && n !== ex.sets ? { t: 'updEx', id: ex.id, patch: { sets: n } } : null;
 }
 
+// Pyramide: immer hin und zurück mit einfacher Spitze – Satz k hat k Wdh. (1, 2 … Spitze … 2, 1),
+// das Gewicht gilt einmalig für alle Sätze (aus Satz 1)
+const pyrReps = (n, i) => Math.min(i, n - 1 - i) + 1;
 function setInfo(ex, entry, i) {
-  const py = pyrOf(ex, entry);
-  if (py && i > 0) { // Pyramide: eine Karte legt alles fest – Satz n = Satz 1 + Stufen (hin und zurück: bis zur Mitte hoch, dann zurück)
-    const p = setInfo(ex, entry, 0), n = entry.sets.length;
-    const k = py.f === 'ud' ? Math.min(i, n - 1 - i) : i;
-    const weight = p.weight != null ? Math.max(0, Math.round((p.weight + k * py.w) * 100) / 100) : null;
-    const reps = clampReps(ex, p.reps + k * py.r);
-    return { ph: p.ph ? { weight, reps } : null, changed: p.changed, weight, reps, ghostW: p.ghostW, ghostR: p.ghostR };
-  }
+  if (!pyrOf(ex, entry)) return setInfoBase(ex, entry, i);
+  const p = setInfoBase(ex, entry, 0), reps = pyrReps(entry.sets.length, i);
+  const changed = ex.type === 'weight' ? p.changed : true; // Körpergewicht: nichts einzutragen, alles steht fest
+  return { ph: { weight: p.weight, reps }, changed, weight: p.weight, reps, ghostW: p.ghostW, ghostR: false };
+}
+function setInfoBase(ex, entry, i) {
   const last = lastSets(ex.id, entryTr(entry));
   const s = entry.sets[i];
   const ph = s.g ?? last[i] ?? [...last].reverse().find(Boolean) ?? null;
@@ -988,11 +985,10 @@ function helpContent() {
         : 'Das Training läuft nicht: Die Werte sind gesperrt, du planst nur Runden und Satzschema.',
       'Satzschema „Normal | Pyramide“ gilt für den ganzen Supersatz in diesem Training.',
       ...(pyr ? [
-        'Pyramide: Das Diagramm zeigt je Runde die Wiederholungen (Balken) und darunter die Gewichte, jede Übung in eigener Farbe.',
-        '„Eine Richtung“ steigt bzw. fällt Runde für Runde, „Hin und zurück“ läuft bis zur Mitte und wieder zurück (z. B. 1 … 7 … 1).',
-        '„Runden −/+“ ändert die Rundenzahl für alle Übungen.',
-        'Im Kasten darunter legt je Übung eine Karte die ganze Pyramide fest: Gewicht und Wiederholungen von Satz 1 sowie die Stufe je Satz. Alle weiteren Runden rechnet die App daraus.',
-        '„+ Drop“ hängt Dropsätze nach dem letzten Satz an.',
+        'Pyramide: Runde 1 hat 1 Wiederholung, Runde 2 hat 2 usw. bis zur Spitze und wieder zurück (z. B. 1 … 7 … 1). Die Spitze gibt es nur einmal.',
+        'Das Diagramm zeigt je Runde die Wiederholungen, jede Übung in eigener Farbe (Legende darunter).',
+        '„Spitze −/+“ ändert die höchste Wiederholungszahl um 1, das sind 2 Runden mehr oder weniger.',
+        'Im Kasten darunter steht je Übung eine Karte. Bei Gewichtsübungen legst du dort einmalig das Gewicht für alle Runden fest, „+ Drop“ hängt Dropsätze nach der letzten Runde an.',
       ] : [
         'Jede Runde steht in einem farbigen Kasten, darin je Übung eine Satzkarte.',
         '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
@@ -1005,11 +1001,9 @@ function helpContent() {
     const ex = exById(p[0] === 'ex' ? p[1] : p[3]), bw = ex?.type === 'bw', m = cur?.mode;
     const t = p[0] === 'tr' ? trById(p[1]) : null, py = !!(t && ex && t.pyr?.[ex.id]);
     const sets = py ? [
-      'Satzschema Pyramide: Das Diagramm zeigt je Satz die Wiederholungen (Balken)' + (bw ? '.' : ' und darunter das Gewicht.'),
-      '„Eine Richtung“ steigt bzw. fällt Satz für Satz, „Hin und zurück“ läuft bis zur Mitte und wieder zurück.',
-      '„Sätze −/+“ ändert die Satzzahl.',
-      'Eine Karte legt die ganze Pyramide fest: ' + (bw ? 'Wiederholungen' : 'Gewicht und Wiederholungen') + ' von Satz 1 und die Stufe je Satz. Alle weiteren Sätze rechnet die App daraus.',
-      ...(bw ? [] : ['„+ Drop“ hängt Dropsätze nach dem letzten Satz an.']),
+      'Satzschema Pyramide: Satz 1 hat 1 Wiederholung, Satz 2 hat 2 usw. bis zur Spitze und wieder zurück (z. B. 1 … 5 … 1). Das Diagramm zeigt die Wiederholungen je Satz.',
+      '„Spitze −/+“ ändert die höchste Wiederholungszahl um 1, das sind 2 Sätze mehr oder weniger.',
+      ...(bw ? [] : ['In der Karte „Pyramide“ legst du einmalig das Gewicht für alle Sätze fest. „+ Drop“ hängt Dropsätze nach dem letzten Satz an.']),
     ] : [
       bw ? 'Je Satz trägst du die Wiederholungen ein (−/+ zählt schnell hoch oder runter).'
         : 'Je Satz trägst du Gewicht und Wiederholungen ein, „% vom Max“ rechnet die App aus. −/+ ändert die Wiederholungen.',
@@ -1237,8 +1231,7 @@ function viewGroup(trId, gid) {
   cur = { mode: running ? 'training' : 'plan', trId, items, order: ids };
   // Satzschema gilt für den ganzen Supersatz (ein Schalter); Stufen je Übung
   const pyr = ids.some(x => t.pyr?.[x]);
-  if (pyr && ids.some(x => !t.pyr[x])) { ids.forEach(x => { if (!t.pyr[x]) newPyr(exById(x), t); }); saveTrainings(); }
-  if (pyr) pyrInferAll(t, ids);
+  if (pyr && ids.some(x => !t.pyr[x])) { ids.forEach(x => { t.pyr[x] ||= {}; }); saveTrainings(); }
   return `${header('Supersatz', { back: `#/tr/${trId}` })}
   <main class="exercise editing">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
@@ -1249,25 +1242,9 @@ function viewGroup(trId, gid) {
     <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>`}
   </main>`;
 }
-// ---------- Pyramide: Diagramm + eine Karte je Übung, die die ganze Pyramide festlegt (Satz n = Satz 1 + Stufe)
-const defaultPyr = ex => ({ w: ex.type === 'weight' ? 5 : 0, r: -2, f: 'up' });
-// Pyramide neu einschalten: Stufe und Form wenn möglich aus dem letzten Mal ablesen, sonst Standard
-const newPyr = (ex, t) => { (t.pyr ||= {})[ex.id] = { w: ex.type === 'weight' ? 5 : 0, r: -2 }; pyrInfer(ex, t); return t.pyr[ex.id]; };
-// Ältere Pyramiden ohne Form: Stufe und Form einmalig aus dem letzten Mal in diesem Training ablesen
-function pyrInfer(ex, t) {
-  const p = t.pyr?.[ex.id]; if (!p || p.f) return false;
-  const L = lastSets(ex.id, t.name), n = L.length;
-  p.f = 'up';
-  if (n >= 3 && L.every(Boolean)) {
-    const dr = (L[1].reps ?? 0) - (L[0].reps ?? 0), dw = ex.type === 'weight' ? (L[1].weight ?? 0) - (L[0].weight ?? 0) : 0;
-    const fits = f => L.every((s, i) => { const k = f === 'ud' ? Math.min(i, n - 1 - i) : i;
-      return (s.reps ?? 0) === (L[0].reps ?? 0) + k * dr && (ex.type !== 'weight' || Math.abs((s.weight ?? 0) - (L[0].weight ?? 0) - k * dw) < 1e-6); });
-    const f = !(dr || dw) ? null : fits('up') ? 'up' : fits('ud') ? 'ud' : null; // gleichbleibende Sätze: keine Pyramide ablesbar
-    if (f) { p.f = f; p.r = dr; if (ex.type === 'weight') p.w = dw; }
-  }
-  return true;
-}
-const pyrInferAll = (t, ids) => { if (ids.map(id => exById(id) && pyrInfer(exById(id), t)).some(Boolean)) saveTrainings(); };
+// ---------- Pyramide: immer hin und zurück mit einfacher Spitze (1, 2 … Spitze … 2, 1), Gewicht einmalig je Übung
+// Satz-/Rundenzahl ist immer ungerade: Spitze n Wdh. = 2n − 1 Sätze
+const pyrPeak = n => Math.ceil(n / 2);
 const schemeSwitch = (on, act) => `<div class="card-flat scheme">
     <div class="scheme-head"><span class="muted">Satzschema</span></div>
     <div class="seg-switch">
@@ -1275,96 +1252,83 @@ const schemeSwitch = (on, act) => `<div class="card-flat scheme">
       <button class="${on ? 'on' : ''}" data-act="${act}" data-v="p">Pyramide</button>
     </div>
   </div>`;
-// Dropsätze gibt es in der Pyramide nur nach dem letzten Satz
-function pyrNormalize(c) {
-  const sets = c.entry.sets, last = sets[sets.length - 1]; if (!last) return;
-  sets.slice(0, -1).forEach(s => { if (s.drops?.length && !last.drops?.length) last.drops = s.drops; delete s.drops; });
+// Satzzahl auf n bringen; Dropsätze gibt es in der Pyramide nur nach dem letzten Satz
+function pyrResize(c, n) {
+  const sets = c.entry.sets;
+  const dr = sets.map(s => s.drops).filter(d => d?.length).pop();
+  sets.forEach(s => delete s.drops);
+  while (sets.length < n) addSetTo(c);
+  sets.length = Math.max(1, n);
+  if (dr) sets[sets.length - 1].drops = dr;
+}
+// alle Übungen der Seite auf dieselbe ungerade Satzzahl bringen
+function pyrNormalize(its) {
+  const m = Math.max(1, ...its.map(c => c.entry.sets.length)), n = m % 2 ? m : m + 1;
+  let ch = false;
+  for (const c of its) {
+    const s = c.entry.sets, need = s.length !== n || s.slice(0, -1).some(x => x.drops?.length);
+    if (need) { pyrResize(c, n); ch = true; }
+  }
+  return ch;
 }
 function pyrHTML() {
   const its = curItems(), grp = !!cur.items, ed = valuesEditable();
-  its.forEach(pyrNormalize);
-  const n = Math.max(1, ...its.map(c => c.entry.sets.length));
-  const cards = its.map((c, k) => pyrCard(c, k, ed, grp)).join('');
-  const ud = its.every(c => pyrOf(c.ex, c.entry)?.f === 'ud');
+  if (pyrNormalize(its)) persistEntry();
+  const n = its[0].entry.sets.length, peak = pyrPeak(n);
+  const cards = its.map((c, k) => pyrCard(c, k, ed, grp)).filter(Boolean).join('');
   return `<div class="card-flat pyr-chart">
       <div class="pyr-svg-wrap">${pyrChartSVG(its)}</div>
-      <div class="seg-switch pyr-form">
-        <button class="${ud ? '' : 'on'}" data-act="pyrForm" data-v="up">Eine Richtung</button>
-        <button class="${ud ? 'on' : ''}" data-act="pyrForm" data-v="ud">Hin und zurück</button>
-      </div>
-      <div class="pyr-step pyr-count"><span class="muted">${grp ? 'Runden' : 'Sätze'}</span>
-        <button class="step sm" data-act="pyrSets" data-d="-1" ${n <= 1 ? 'disabled' : ''} aria-label="weniger">−</button>
-        <b class="pyr-n">${n}</b>
-        <button class="step sm" data-act="pyrSets" data-d="1" aria-label="mehr">+</button></div>
+      ${grp ? `<div class="pyr-legend">${its.map((c, k) => `<span><i class="sw s${k % 4 + 1}"></i>${esc(c.ex.name)}</span>`).join('')}</div>` : ''}
+      <div class="pyr-step pyr-count"><span class="muted">Spitze (Wdh.) <small>· ${n} ${grp ? (n === 1 ? 'Runde' : 'Runden') : (n === 1 ? 'Satz' : 'Sätze')}</small></span>
+        <button class="step sm" data-act="pyrSets" data-d="-1" ${peak <= 1 ? 'disabled' : ''} aria-label="Spitze niedriger">−</button>
+        <b class="pyr-n">${peak}</b>
+        <button class="step sm" data-act="pyrSets" data-d="1" aria-label="Spitze höher">+</button></div>
     </div>
-    ${grp ? `<div class="grp-box pyr-box">${cards}</div>` : cards}`;
+    ${cards ? (grp ? `<div class="grp-box pyr-box">${cards}</div>` : cards) : ''}`;
 }
+// Karte je Übung: nur das Gewicht (gilt für alle Sätze) und Drops nach dem letzten Satz
 function pyrCard(c, k, ed, grp) {
-  const { ex, entry } = c, s = entry.sets[0], inf = setInfo(ex, entry, 0), py = pyrOf(ex, entry) || defaultPyr(ex);
+  const { ex, entry } = c, s = entry.sets[0], inf = setInfo(ex, entry, 0), wt = ex.type === 'weight';
+  if (!wt && !grp) return ''; // Körpergewicht ohne Supersatz: nichts einzustellen
   const last = entry.sets.length - 1, drops = entry.sets[last].drops || [], dis = ed ? '' : 'disabled';
-  const step = (key, v, unit) => `<div class="pyr-step"><span class="muted">${key === 'w' ? 'Gewicht' : 'Wdh.'} je Satz</span>
-    <button class="step sm" data-act="pyrStep" data-k="${key}" data-d="-1" aria-label="weniger">−</button>
-    <input class="pyr-in" type="number" step="any" data-bind="pyr" data-k="${key}" value="${v}" aria-label="${key === 'w' ? 'Gewicht' : 'Wiederholungen'} je Satz">${unit ? `<span class="muted">${unit}</span>` : ''}
-    <button class="step sm" data-act="pyrStep" data-k="${key}" data-d="1" aria-label="mehr">+</button></div>`;
   return `<div class="set pyr-card" data-ex="${ex.id}" data-i="0">
     <div class="set-head">${grp ? `<span class="sw s${k % 4 + 1}"></span><a class="round-ex" href="#/tr/${cur.trId}/ex/${ex.id}">${esc(ex.name)} <span class="chev">›</span></a>` : '<strong>Pyramide</strong>'}
-      ${ed && ex.type === 'weight' ? `<button class="chip" data-act="addDrop" data-i="${last}">+ Drop</button>` : ''}
+      ${ed && wt ? `<button class="chip" data-act="addDrop" data-i="${last}">+ Drop</button>` : ''}
     </div>
-    ${ex.type === 'weight' ? `<div class="weight-row">
-      <label class="field inline"><span>Gewicht Satz 1 (kg)</span>
+    ${wt ? `<div class="weight-row">
+      <label class="field inline"><span>Gewicht (kg)</span>
         <input inputmode="decimal" autocomplete="off" data-bind="w" data-i="0" value="${esc(s.w ?? '')}" placeholder="${inf.ph?.weight != null ? fmtNum(inf.ph.weight) : ''}" ${dis}></label>
       <span class="pct" data-pct="0">${pctText(ex, entry, inf.weight)}</span>
     </div>` : ''}
-    <div class="weight-row reps-in">
-      <label class="field inline"><span>Wiederholungen Satz 1</span>
-        <input inputmode="numeric" autocomplete="off" data-bind="r" data-i="0" value="${esc(s.r ?? '')}" placeholder="${inf.reps}" ${dis}></label>
-      ${ed ? `<span class="rep-btns"><button class="step" data-act="rep" data-d="-1" data-i="0" aria-label="weniger">−</button>
-      <button class="step" data-act="rep" data-d="1" data-i="0" aria-label="mehr">+</button></span>` : ''}
-    </div>
-    ${ex.type === 'weight' ? step('w', py.w, 'kg') : ''}${step('r', py.r, '')}
     ${drops.length ? `<div class="drops set" data-ex="${ex.id}" data-i="${last}"><small class="muted">Nach Satz ${last + 1}</small>${drops.map((_, j) => dropRow(ex, entry, last, j, ed)).join('')}</div>` : ''}
   </div>`;
 }
-// Pyramiden-Diagramm: x = Sätze, y = Wiederholungen (Zahl über dem Balken), Gewichte darunter; Supersatz = ein Balken je Übung
+// Pyramiden-Diagramm: x = Sätze, y = Wiederholungen (Zahl über dem Balken); Supersatz = ein Balken je Übung in eigener Farbe
 function pyrChartSVG(its) {
   const n = Math.max(1, ...its.map(c => c.entry.sets.length)), m = its.length;
   const data = its.map(c => c.entry.sets.map((_, i) => setInfo(c.ex, c.entry, i)));
   const maxR = Math.max(1, ...data.flat().map(d => d.reps || 0));
-  const wRows = its.map((c, k) => k).filter(k => its[k].ex.type === 'weight');
   // feste Breite (passt aufs iPhone); bei vielen Sätzen werden Balken schmaler und Beschriftungen knapper
-  const W = 320, many = n > 6, rowH = 13, top = 16, H = 92, base = top + H;
-  const padL = wRows.length && (m > 1 || many) ? 18 : 4, padR = 4;
+  const W = 320, many = n > 6, top = 16, H = 92, base = top + H, padL = 4, padR = 4;
   const slot = (W - padL - padR) / n;
   const inner = Math.min(slot - Math.max(3, slot * 0.22), m > 1 ? m * 18 : 30);
   const gap = m > 1 ? Math.min(3, inner * 0.08) : 0, bw = (inner - (m - 1) * gap) / m;
-  const Ht = base + 16 + wRows.length * rowH + 4;
+  const Ht = base + 18;
   const x0 = i => padL + i * slot + (slot - inner) / 2, f1 = v => Math.round(v * 10) / 10;
   let g = `<line class="pyr-axis" x1="${padL}" x2="${W - padR}" y1="${base}" y2="${base}"/>`;
   for (let i = 0; i < n; i++) {
     const cxm = f1(x0(i) + inner / 2);
     g += `<text class="pyr-x" x="${cxm}" y="${base + 12}">${many ? i + 1 : `Satz ${i + 1}`}</text>`;
-    const same = m > 1 && data.every(dd => dd[i] && dd[i].reps === data[0][i]?.reps);
     let topY = base;
     its.forEach((c, k) => {
       const d = data[k][i]; if (!d) return;
       const x = f1(x0(i) + k * (bw + gap)), h = Math.round((d.reps || 0) / maxR * H), y = base - h, r = Math.min(3, h, bw / 2), b = f1(bw);
       topY = Math.min(topY, y);
-      if (h > 0) g += `<path class="pyr-bar s${k % 4 + 1}${d.changed ? '' : ' ghost'}" d="M${x},${base}V${y + r}Q${x},${y} ${f1(x + r)},${y}H${f1(x + b - r)}Q${f1(x + b)},${y} ${f1(x + b)},${y + r}V${base}Z"><title>${esc(c.ex.name)}, Satz ${i + 1}: ${d.reps} Wdh.${d.weight != null && c.ex.type === 'weight' ? ` · ${fmtNum(d.weight)} kg` : ''}</title></path>`;
-      if (m === 1 || (!same && bw >= 11)) g += `<text class="pyr-val" x="${f1(x + bw / 2)}" y="${y - 3}">${d.reps ?? ''}</text>`;
+      if (h > 0) g += `<path class="pyr-bar s${k % 4 + 1}${d.changed ? '' : ' ghost'}" d="M${x},${base}V${y + r}Q${x},${y} ${f1(x + r)},${y}H${f1(x + b - r)}Q${f1(x + b)},${y} ${f1(x + b)},${y + r}V${base}Z"><title>${esc(c.ex.name)}, ${m > 1 ? 'Runde' : 'Satz'} ${i + 1}: ${d.reps} Wdh.${d.weight != null && c.ex.type === 'weight' ? ` · ${fmtNum(d.weight)} kg` : ''}</title></path>`;
     });
-    if (same) g += `<text class="pyr-val" x="${cxm}" y="${topY - 3}">${data[0][i].reps ?? ''}</text>`; // gleiche Wdh. bei allen Übungen: eine Zahl
-    wRows.forEach((k, row) => {
-      const d = data[k][i]; if (!d || d.weight == null) return;
-      g += `<text class="pyr-w" x="${cxm}" y="${base + 16 + (row + 1) * rowH - 3}">${fmtNum(d.weight)}${many ? '' : ' kg'}</text>`;
-    });
+    g += `<text class="pyr-val" x="${cxm}" y="${topY - 3}">${data[0][i]?.reps ?? ''}</text>`; // alle Übungen einer Runde haben dieselbe Wdh.-Zahl
   }
-  // Zeilenbeginn: Farbe der Übung (Supersatz) bzw. Einheit
-  wRows.forEach((k, row) => {
-    const y = base + 16 + row * rowH;
-    if (m > 1) g += `<rect class="pyr-key s${k % 4 + 1}" x="2" y="${y + 2}" width="8" height="8" rx="2"/>`;
-    else if (many) g += `<text class="pyr-x" x="2" y="${y + rowH - 3}" style="text-anchor:start">kg</text>`;
-  });
-  return `<svg class="pyr-svg" viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Pyramide: Wiederholungen je Satz">${g}</svg>`;
+  return `<svg class="pyr-svg" viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Pyramide: Wiederholungen je ${m > 1 ? 'Runde' : 'Satz'}">${g}</svg>`;
 }
 const refreshPyrChart = () => { const w = $('#pyr .pyr-svg-wrap'); if (w) w.innerHTML = pyrChartSVG(curItems()); };
 
@@ -1471,7 +1435,6 @@ function viewExercise(exId, trId) {
   if (!ex) return notFound();
   const d = draft();
   const t0 = trId ? trById(trId) : null, grp = t0 ? groupOf(t0, exId, sessionExIds(t0, d)) : null;
-  if (t0 && !grp && t0.pyr?.[exId]) pyrInferAll(t0, [exId]);
   let mode = 'view', entry;
   if (t0 && !grp && d && d.trainingId === trId) {
     mode = 'training';
@@ -1828,7 +1791,7 @@ const ACTIONS = {
   scheme(el) {
     const t = trById(cur.trId); if (!t) return;
     t.pyr ||= {};
-    if (el.dataset.v === 'p') { if (!t.pyr[cur.ex.id]) newPyr(cur.ex, t); }
+    if (el.dataset.v === 'p') t.pyr[cur.ex.id] ||= {};
     else delete t.pyr[cur.ex.id];
     saveTrainings(); render();
   },
@@ -1836,30 +1799,15 @@ const ACTIONS = {
   grpScheme(el) {
     const t = trById(cur.trId); if (!t) return;
     t.pyr ||= {};
-    for (const c of curItems()) { if (el.dataset.v === 'p') { if (!t.pyr[c.ex.id]) newPyr(c.ex, t); } else delete t.pyr[c.ex.id]; }
+    for (const c of curItems()) { if (el.dataset.v === 'p') t.pyr[c.ex.id] ||= {}; else delete t.pyr[c.ex.id]; }
     saveTrainings(); render();
   },
-  // Pyramide: Satz- bzw. Rundenzahl; Drops bleiben am letzten Satz
+  // Pyramide: Spitze ±1 Wdh. = ±2 Sätze bzw. Runden (bei allen Übungen); Drops bleiben am letzten Satz
   pyrSets(el) {
-    const dd = +el.dataset.d;
-    for (const c of curItems()) {
-      const sets = c.entry.sets;
-      if (dd > 0) { const dr = sets[sets.length - 1]?.drops; addSetTo(c); if (dr) { sets[sets.length - 1].drops = dr; delete sets[sets.length - 2].drops; } }
-      else if (sets.length > 1) { const dr = sets.pop().drops; if (dr) sets[sets.length - 1].drops = dr; }
-    }
+    const its = curItems(), n = its[0]?.entry.sets.length || 1;
+    const peak = Math.max(1, pyrPeak(n) + +el.dataset.d);
+    for (const c of its) pyrResize(c, 2 * peak - 1);
     persistEntry(); rerenderSets(); refreshMaxUI();
-  },
-  // Pyramide: Form für alle Übungen der Seite (eine Richtung / hin und zurück)
-  pyrForm(el) {
-    const t = trById(cur.trId); if (!t) return;
-    for (const c of curItems()) { const p = t.pyr?.[c.ex.id]; if (p) p.f = el.dataset.v; }
-    saveTrainings(); rerenderSets(); refreshMaxUI();
-  },
-  pyrStep(el) {
-    const c = cx(el), p = trById(cur.trId)?.pyr?.[c.ex.id]; if (!p) return;
-    const k = el.dataset.k;
-    p[k] = Math.round((p[k] + +el.dataset.d * (k === 'w' ? 2.5 : 1)) * 100) / 100;
-    saveTrainings(); render();
   },
   // Supersatz-Gruppen
   openGroup() { ui.grpPick = { key: location.hash, trId: route().parts[1], sel: [] }; render(); },
@@ -2060,14 +2008,6 @@ const BIND = {
   homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
   pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); },
   desc(el) { autoGrow(el); },
-  // Pyramide: Stufe je Satz direkt eintippen (Vorschläge der Sätze passen sich sofort an)
-  pyr(el) {
-    const c = cx(el), p = trById(cur.trId)?.pyr?.[c.ex.id]; if (!p) return;
-    const v = parseFloat(String(el.value).replace(',', '.'));
-    if (!Number.isFinite(v)) return;
-    p[el.dataset.k] = Math.round(v * 100) / 100;
-    saveTrainings(); updateSetsFrom(c, 0); refreshMaxUI();
-  },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (ui.sync) { ui.sync = false; render(); } if (f) importExcel(f); },
   async media(el) {
     const files = [...(el.files || [])];

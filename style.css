@@ -270,10 +270,7 @@ body.viewer-open { overflow: hidden; }
 .scheme-head { font-size: 13px; }
 .pyr-step { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .pyr-step .muted { flex: 1; font-size: 14px; }
-.pyr-in { width: 64px; min-height: 34px; padding: 4px 6px; text-align: center; font-weight: 700; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }
-.pyr-in { -moz-appearance: textfield; appearance: textfield; }
-.pyr-in::-webkit-inner-spin-button, .pyr-in::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.pyr-step .pyr-in + .muted { flex: none; margin-left: -4px; }
+.pyr-step small { display: inline; font-size: 12px; }
 .scheme small { display: block; font-size: 12px; }
 /* Supersatz: normale Zeilen in einem leicht farbigen Kasten */
 .swipe[data-kind=grp] { border-radius: 16px; margin-bottom: 10px; }
@@ -298,19 +295,17 @@ body.viewer-open { overflow: hidden; }
 /* Pyramide: Diagramm + eine Einstellungskarte je Übung */
 .pyr-chart { padding: 12px 12px 4px; }
 .pyr-svg { display: block; width: 100%; max-width: 440px; height: auto; margin: 0 auto 8px; }
-.pyr-form { margin: 0 0 10px; }
+.pyr-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 13px; color: var(--muted); }
 .pyr-axis { stroke: var(--line); stroke-width: 1; }
-.pyr-bar.s1, .pyr-key.s1 { fill: var(--series-1); }
-.pyr-bar.s2, .pyr-key.s2 { fill: var(--series-2); }
-.pyr-bar.s3, .pyr-key.s3 { fill: var(--series-3); }
-.pyr-bar.s4, .pyr-key.s4 { fill: var(--series-4); }
+.pyr-bar.s1 { fill: var(--series-1); }
+.pyr-bar.s2 { fill: var(--series-2); }
+.pyr-bar.s3 { fill: var(--series-3); }
+.pyr-bar.s4 { fill: var(--series-4); }
 .pyr-bar.ghost { fill-opacity: .5; }
 .pyr-val { fill: var(--text); font-size: 11px; font-weight: 600; text-anchor: middle; }
 .pyr-x { fill: var(--muted); font-size: 10px; text-anchor: middle; }
-.pyr-w { fill: var(--text); font-size: 10px; text-anchor: middle; font-variant-numeric: tabular-nums; }
 .pyr-count .pyr-n { min-width: 28px; text-align: center; font-size: 18px; }
 .pyr-card { margin-bottom: 10px; }
-.pyr-card .weight-row.reps-in { margin-bottom: 10px; }
 .pyr-card .set-head .round-ex { flex: 1; margin: 0; }
 .pyr-box { margin-bottom: 10px; }
 .pyr-box .pyr-card { margin-bottom: 6px; }
