@@ -277,7 +277,7 @@ const state = {
   trainings: [],
 };
 const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all',
-  chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null, grpPick: null };
+  chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null, grpPick: null, strava: '' };
 let single = null;   // „Einzelne Übung erfassen“ (nur im Speicher)
 let cur = null;      // aktuell geöffnete Übung
 
@@ -965,7 +965,7 @@ function render() {
   if (p[0] !== 'fb' || !p[1]) fbForm = null;
   openSwipe = null; sw = null;
   if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.adopt ? viewAdopt() : ui.exportPrompt ? viewExportPrompt() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.adopt ? viewAdopt() : ui.strava ? viewStrava() : ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
@@ -1097,7 +1097,7 @@ function helpContent() {
       '„+ Übung hinzufügen“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
       'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
       '„Supersatz bilden“ verbindet Übungen, die du ohne Pause im Wechsel machst (farbiger Kasten, Antippen öffnet die Supersatz-Seite, Wischen → „Trennen“).',
-      ...(run ? ['Im laufenden Training gelten alle Änderungen (Übungen, Reihenfolge, Supersätze, Satzanzahl, Satzschema, Dropsätze) nur für diese Einheit. Nach „Training beenden“ fragt die App, ob das Training so übernommen werden soll.'] : [])])];
+      ...(run ? ['Im laufenden Training gelten alle Änderungen (Übungen, Reihenfolge, Supersätze, Satzanzahl, Satzschema, Dropsätze) nur für diese Einheit. Nach „Training beenden“ fragt die App, ob das Training so übernommen werden soll.', 'Danach zeigt die Karte „Für Strava“ das Training als Text (nur Übungen mit grünem ✓). „Kopieren“ und in Strava bei einer Aktivität „Krafttraining“ in die Beschreibung einfügen.'] : [])])];
   }
   return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
     '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training hinzufügen“ legt ein neues an.',
@@ -1173,6 +1173,45 @@ function viewAdopt() {
     <ul class="adopt-list">${a.lines.map(l => `<li>${l}</li>`).join('')}</ul>
     <button class="btn primary" data-act="adoptYes">Ins Training übernehmen</button>
     <button class="btn" data-act="adoptNo">Nur für dieses Mal</button>
+  </div>`;
+}
+// ---------- Nach dem Training: Text für Strava (in die Beschreibung einer Krafttraining-Aktivität)
+// Nur was gespeichert wird (Übungen mit grünem Haken), je Übung eine Zeile; muss vor dem Löschen des Entwurfs laufen
+function stravaSets(ex, rows) {
+  const bw = ex.type !== 'weight', main = rows.filter(r => !r.drop);
+  const drops = s => rows.filter(r => r.drop && r.set === s.set).map(r => fmtNum(r.weight));
+  if (!main.length) return '';
+  if (main.every(s => !drops(s).length && s.reps === main[0].reps && s.weight === main[0].weight))
+    return bw ? `${main.length} × ${main[0].reps} Wdh.` : `${main.length} × ${main[0].reps} × ${fmtNum(main[0].weight)} kg`;
+  if (bw) return `${main.map(s => s.reps).join(' / ')} Wdh.`;
+  if (!main.some(s => drops(s).length)) return `${main.map(s => `${s.reps}×${fmtNum(s.weight)}`).join(' / ')} kg`;
+  return main.map(s => { const dr = drops(s); return `${s.reps}×${fmtNum(s.weight)} kg${dr.length ? ` (Drops ${dr.join(' / ')} kg)` : ''}`; }).join(', ');
+}
+function stravaText(t, d, name, now) {
+  const ids = t ? sessionExIds(t, d) : Object.keys(d.ex).filter(exById);
+  const pyr = t ? trPyr(t) : {};
+  const setsOf = id => { const ex = exById(id), e = d.ex[id]; return e ? stravaSets(ex, entryRows(ex, e, '', '', '', true).rows.filter(r => r.set !== 'Max')) : ''; };
+  const label = id => `${exById(id).name}${pyr[id] ? ' (Pyramide)' : ''}`;
+  const min = d.start ? Math.round((now - d.start) / 60000) : 0;
+  const lines = [`${name} – ${now.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}${min > 0 ? `, ${min} min` : ''}`];
+  for (const b of (t ? trBlocks(t, ids) : ids.map(x => ({ ids: [x] })))) {
+    const done = b.ids.map(id => [id, setsOf(id)]).filter(([, s]) => s);
+    if (!done.length) continue;
+    if (b.group && done.length > 1) {
+      const n = Math.max(...done.map(([id]) => entryRows(exById(id), d.ex[id], '', '', '', true).rows.filter(r => typeof r.set === 'number' && !r.drop).length));
+      lines.push(`Supersatz ${done.map(([id]) => exById(id).name).join(' + ')}: ${n} ${n === 1 ? 'Runde' : 'Runden'}`);
+      done.forEach(([id, s]) => lines.push(`  ${label(id)}: ${s}`));
+    } else done.forEach(([id, s]) => lines.push(`${label(id)}: ${s}`));
+  }
+  return lines.length > 1 ? lines.join('\n') : '';
+}
+function viewStrava() {
+  return `<div class="backdrop"></div>
+  <div class="sheet" role="dialog" aria-label="Für Strava">
+    <div class="sheet-head"><h3>Für Strava</h3><button class="icon-btn" data-act="stravaDone" aria-label="Schließen">✕</button></div>
+    <textarea class="strava-text" readonly rows="8">${esc(ui.strava)}</textarea>
+    <button class="btn primary" data-act="stravaCopy">Kopieren</button>
+    <button class="btn" data-act="stravaDone">Fertig</button>
   </div>`;
 }
 // ---------- Nach dem Training: in OneDrive speichern?
@@ -1838,11 +1877,13 @@ const ACTIONS = {
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
     // Aufbau der Einheit mit dem Training vergleichen (vor dem Speichern, „letztes Mal“ ist noch das vorige Training)
     const adopt = t ? structDiff(t, d) : null;
+    const strava = rowOps ? stravaText(t, d, trName, now) : '';
     if (adopt) pinPlan(t, adopt);
     localStorage.removeItem(LS.draft);
     if (ops.length) commitOps(ops);
     toast(maxes.length ? `Neues Max: ${maxes.join(', ')}` : rowOps ? 'Training gespeichert' : 'Training beendet');
     ui.adopt = adopt;
+    ui.strava = strava;
     ui.exportPrompt = !adopt && !!localStorage.getItem(LS.dirty);
     go('#/');
   },
@@ -1862,6 +1903,12 @@ const ACTIONS = {
     ui.adopt = null; ui.exportPrompt = !!localStorage.getItem(LS.dirty); render();
   },
   adoptNo() { ui.adopt = null; ui.exportPrompt = !!localStorage.getItem(LS.dirty); render(); },
+  // Strava-Text: Kopieren (iOS braucht den Tipp als Auslöser), sonst Text markieren
+  async stravaCopy() {
+    try { await navigator.clipboard.writeText(ui.strava); toast('Kopiert – in Strava in die Beschreibung einfügen'); }
+    catch { const ta = $('.strava-text'); if (ta) { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } toast('Text markiert – „Kopieren“ wählen'); }
+  },
+  stravaDone() { ui.strava = ''; render(); },
   // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
   openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
   closePicker() { ui.picker = false; render(); },
