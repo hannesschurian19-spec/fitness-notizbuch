@@ -17,6 +17,7 @@ const LS = {
   lastExport: 'fn_last_export',
   feedback: 'fn_feedback',   // Feedback-Einträge
   chart: 'fn_chart',         // gewähltes Diagramm (a/b)
+  saveVia: 'fn_save_via',    // Speichern über Teilen-Menü ('') oder Kurzbefehl ('sc')
 };
 
 const OV = 'Übungen';
@@ -470,6 +471,7 @@ function dropSheet(wb, name) {
   wb.SheetNames = wb.SheetNames.filter(n => n !== name);
   if (wb.Workbook?.Sheets) wb.Workbook.Sheets = wb.Workbook.Sheets.filter(s => s.name !== name);
 }
+const SHORTCUT_NAME = 'Fitness speichern';
 // Muss synchron bis zum share()-Aufruf laufen, sonst blockiert iOS das Teilen-Menü
 function exportExcel() {
   const b64 = localStorage.getItem(LS.wb);
@@ -490,6 +492,15 @@ function exportExcel() {
     toast('Excel gespeichert');
     render();
   };
+  // Kurzbefehl: Excel als Base64 in die Zwischenablage, Kurzbefehl speichert sie an seinem festen Ort (ohne Nachfrage)
+  if (localStorage.getItem(LS.saveVia) === 'sc' && navigator.clipboard?.writeText) {
+    const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
+    navigator.clipboard.writeText(b64).then(() => {
+      location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}`;
+      done();
+    }).catch(e => alert('Kopieren fehlgeschlagen: ' + e.message));
+    return;
+  }
   if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
     navigator.share({ files: [file] }).then(done).catch(e => { if (e.name !== 'AbortError') alert('Teilen fehlgeschlagen: ' + e.message); });
   } else {
@@ -997,6 +1008,8 @@ function viewSync() {
   <div class="sheet" role="dialog" aria-label="OneDrive">
     <div class="sheet-head"><h3>OneDrive</h3><button class="icon-btn" data-act="closeSync" aria-label="Schließen">✕</button></div>
     <p class="muted sheet-note">${lastExportText()}${dirty ? '<br><b class="warn">Es gibt ungesicherte Änderungen.</b>' : ''}</p>
+    <p class="muted sheet-note">Speichern über</p>
+    <div class="seg-switch">${[['', 'Teilen'], ['sc', 'Kurzbefehl']].map(([v, l]) => `<button class="${(localStorage.getItem(LS.saveVia) || '') === v ? 'on' : ''}" data-act="saveVia" data-v="${v}">${l}</button>`).join('')}</div>
     <button class="btn primary" data-act="syncExport">In OneDrive speichern</button>
     <label class="btn">Aus OneDrive laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
   </div>`;
@@ -1104,6 +1117,7 @@ function helpContent() {
     '<b>Übungen</b> stehen alphabetisch darunter, mit Suche. Antippen zeigt Highlights, Graph und Fotos. „+ Übung hinzufügen“ fragt nach dem Typ (Gewicht oder Körpergewicht).',
     'Nach links wischen → „Löschen“ (bei Trainings bleiben die Übungen erhalten).',
     'Alle Daten liegen auf diesem Handy. Über den runden Knopf oben rechts speicherst du sie als Excel in OneDrive oder lädst sie von dort.',
+    'Speichern über <b>„Teilen“</b>: Ordner im Teilen-Menü wählen. Über <b>„Kurzbefehl“</b>: Die App kopiert die Daten und startet den iPhone-Kurzbefehl „Fitness speichern“, der sie ohne Nachfrage an seinem festen Ort sichert. Einrichten in der App Kurzbefehle: „Zwischenablage abrufen“ → „Base64-Codierung“ (Decodieren) → „Namen festlegen“ (Fitness.xlsx) → „Datei sichern“ (Ordner wählen, „Fragen, wo gesichert werden soll“ aus, „Überschreiben“ an).',
     'Namen änderst du überall per Doppeltipp.'])];
 }
 function viewHelp() {
@@ -1219,7 +1233,8 @@ function viewExportPrompt() {
   return `<div class="backdrop" data-act="closeExport"></div>
   <div class="sheet" role="dialog" aria-label="In OneDrive speichern">
     <div class="sheet-head"><h3>In OneDrive speichern?</h3><button class="icon-btn" data-act="closeExport" aria-label="Schließen">✕</button></div>
-    <p class="muted">Im nächsten Fenster <b>„In Dateien sichern“</b> wählen, dann <b>OneDrive → Fitness</b> und die vorhandene Datei <b>ersetzen</b>.</p>
+    ${localStorage.getItem(LS.saveVia) === 'sc' ? `<p class="muted">Der Kurzbefehl <b>„${SHORTCUT_NAME}“</b> speichert die Datei an seinem festen Ort. Danach zurück in die App wechseln.</p>`
+      : '<p class="muted">Im nächsten Fenster <b>„In Dateien sichern“</b> wählen, dann <b>OneDrive → Fitness</b> und die vorhandene Datei <b>ersetzen</b>.</p>'}
     <button class="btn primary" data-act="export">In OneDrive speichern</button>
     <button class="btn" data-act="closeExport">Später</button>
   </div>`;
@@ -1842,6 +1857,7 @@ const ACTIONS = {
   closeExport() { ui.exportPrompt = false; render(); },
   openSync() { ui.sync = true; render(); },
   closeSync() { ui.sync = false; render(); },
+  saveVia(el) { if (el.dataset.v) localStorage.setItem(LS.saveVia, el.dataset.v); else localStorage.removeItem(LS.saveVia); render(); },
   syncExport() { ui.sync = false; render(); exportExcel(); },
   openHelp() { ui.help = true; render(); },
   closeHelp() { ui.help = false; render(); },
