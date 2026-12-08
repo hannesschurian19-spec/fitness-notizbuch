@@ -238,6 +238,15 @@ function applyOp(m, op, t) {
       if (t) t.sheets.add(ex.id);
       break;
     }
+    case 'session': { // Einheit (Datum + Uhrzeit) nachträglich ersetzen bzw. löschen (rows leer, max null)
+      if (!ex) break;
+      const same = r => r.date === op.date && (r.time || '') === (op.time || '');
+      m.entries[ex.id] = (m.entries[ex.id] || []).filter(r => !same(r));
+      if (op.max != null) m.entries[ex.id].push({ date: op.date, time: op.time, set: 'Max', weight: op.max, reps: null, tr: op.tr || '' });
+      m.entries[ex.id].push(...op.rows);
+      if (t) t.sheets.add(ex.id);
+      break;
+    }
     case 'renTr': { // Training umbenannt: Namen in allen Übungsblättern mitändern
       for (const e of m.exercises) {
         let hit = false;
@@ -277,7 +286,7 @@ const state = {
   trainings: [],
 };
 const ui = { homeSearch: '', trSearch: '', pickSearch: '', picker: false, exportPrompt: false, range: 'all',
-  chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null, grpPick: null, strava: '' };
+  chart: localStorage.getItem(LS.chart) === 'b' ? 'b' : 'a', chartTr: '', chartKey: null, fbFrom: null, grpPick: null, strava: '', hist: null };
 let single = null;   // „Einzelne Übung erfassen“ (nur im Speicher)
 let cur = null;      // aktuell geöffnete Übung
 
@@ -966,8 +975,9 @@ function render() {
   if (p[0] !== 'fb' || !p[1]) fbForm = null;
   openSwipe = null; sw = null;
   if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.adopt ? viewAdopt() : ui.strava ? viewStrava() : ui.exportPrompt ? viewExportPrompt() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.hist ? viewHist() : '') + (ui.adopt ? viewAdopt() : ui.strava ? viewStrava() : ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
+  if (ui.help) afterRender.push(showVersion);
   afterRender.forEach(fn => fn());
 }
 
@@ -1005,12 +1015,13 @@ function viewSync() {
 // ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
 const DROP_HELP = '„+ Drop“ hängt einen Dropsatz an: jeder Drop halbiert das Gewicht davor, also 1. Drop die Hälfte des Satzes, 2. Drop die Hälfte des 1. Drops. −/+ ändert das Gewicht um 2,5 kg, die Wiederholungen sind immer die des Satzes. Nach links wischen über die Drop-Zeile löscht ihn.';
 // Begriffe: stehen in jedem Helpcenter-Fenster unten
+const HIST_HELP = '<b>Korrigieren:</b> Einen Punkt im Graph antippen, dann das Fenster mit › antippen. Es öffnet die Sätze dieses Tages (Gewicht, Wiederholungen, Drops; Wischen löscht einen Satz, alle weg = Eintrag löschen), „Speichern“ übernimmt. Ein automatisch gesetztes Max wird dabei neu berechnet.';
 const HELP_TERMS = `<ul class="help-terms">
   <li><b>Supersatz:</b> zwei oder mehr Übungen ohne Pause im Wechsel. Eine Runde = je ein Satz jeder Übung, erst danach kommt die Pause.</li>
   <li><b>Pyramide:</b> die Wiederholungen steigen Satz für Satz um 1 bis zur Spitze und fallen dann wieder (z. B. 1, 2, 3, 2, 1). Das Gewicht bleibt gleich.</li>
   <li><b>Dropsatz (Drop):</b> direkt nach einem Satz ohne Pause mit weniger Gewicht weitermachen, bis zur Erschöpfung.</li>
 </ul>`;
-const HELP_TOP = 'Oben rechts: <b>!</b> öffnet dieses Helpcenter, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Sichern und Laden.';
+const HELP_TOP = 'Oben rechts: <b>!</b> öffnet dieses Helpcenter, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Sichern und Laden. Ganz unten steht die Version der App.';
 function helpContent() {
   const { parts: p } = route();
   const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
@@ -1079,11 +1090,12 @@ function helpContent() {
     if (t) return ['Du befindest dich auf der <b>Übungsseite</b> einer Übung aus einem Supersatz. Sie zeigt nur die Übersicht, Sätze und Satzschema stellst du auf der Supersatz-Seite ein.', li([
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
       chart + ` Der Umschalter wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}.`,
-      'Fotos & Videos: „Aufnehmen“ oder „Hochladen“.', 'Zurück zum Supersatz geht es mit ‹ oben links.'])];
+      HIST_HELP, 'Fotos & Videos: „Aufnehmen“ oder „Hochladen“.', 'Zurück zum Supersatz geht es mit ‹ oben links.'])];
     return ['Du befindest dich auf der <b>Übungsseite</b>. Sie zeigt die Übersicht einer Übung.', li([
       'Doppeltipp auf den Namen benennt die Übung um.',
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
       `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training und Zeitraum. Antippen zeigt die Werte eines Tages.`,
+      HIST_HELP,
       'Fotos & Videos: „Aufnehmen“ oder „Hochladen“, Antippen öffnet die Vollbild-Ansicht (★ macht ein Foto zum Übungsbild).',
       '„Einzeln erfassen“ ganz unten trägt Werte ohne Training ein.'])];
   }
@@ -1115,7 +1127,13 @@ function viewHelp() {
     <p>${intro}</p>${body}
     <h4>Begriffe</h4>${HELP_TERMS}
     <p class="muted sheet-note">${HELP_TOP}</p>
+    <p class="muted sheet-note" id="appver"></p>
   </div>`;
+}
+// Versionsnummer = Name des Caches des Service Workers (sw.js, VERSION)
+function showVersion() {
+  const el = $('#appver'); if (!el || !window.caches) return;
+  caches.keys().then(k => { const v = k.filter(x => /^fn-v\d+$/.test(x)).sort((a, b) => parseInt(b.slice(4)) - parseInt(a.slice(4)))[0]; if (v && $('#appver')) $('#appver').textContent = `Version ${v.slice(3)}`; }).catch(() => {});
 }
 // ---------- Nach dem Training: geänderten Aufbau ins Training übernehmen?
 // Vergleicht die Einheit mit dem Training; null = nichts geändert
@@ -1196,8 +1214,8 @@ function stravaText(t, d, name, now) {
     const done = b.ids.map(id => [id, setsOf(id)]).filter(([, s]) => s);
     if (!done.length) continue;
     if (b.group && done.length > 1) {
-      const n = Math.max(...done.map(([id]) => entryRows(exById(id), d.ex[id], '', '', '', true).rows.filter(r => typeof r.set === 'number' && !r.drop).length));
-      lines.push(`Supersatz ${done.map(([id]) => exById(id).name).join(' + ')}: ${n} ${n === 1 ? 'Runde' : 'Runden'}`);
+      // keine Rundenzahl: Strava würde sie mit den Sätzen der Übungen multiplizieren
+      lines.push(`Supersatz ${done.map(([id]) => exById(id).name).join(' + ')}`);
       done.forEach(([id, s]) => lines.push(`  ${label(id)}: ${s}`));
     } else done.forEach(([id, s]) => lines.push(`${label(id)}: ${s}`));
   }
@@ -1648,6 +1666,60 @@ function entryHTML(ex, entry, trId, mx) {
     <button class="btn add" data-act="addSet">+ Satz</button>`}
     ${trId && trById(trId) ? schemeSwitch(!!pyrOf(ex, entry), 'scheme') : ''}`;
 }
+// ---------- Einheit korrigieren: Graph antippen → Fenster mit › antippen → Sätze dieses Tages
+const histKey = s => `${s.date} ${s.time}`;
+// Bearbeitungsfenster: Werte als Text (wie eingetippt), Drops mit den Wiederholungen ihres Satzes
+function openHistEdit(exId, key) {
+  const s = sessions(exId).find(x => histKey(x) === key); if (!s) return;
+  ui.hist = { exId, key, date: s.date, time: s.time, tr: s.tr, oldMax: s.max,
+    oldBest: s.sets.length ? Math.max(...s.sets.map(r => r.weight ?? 0)) : null,
+    sets: s.sets.map(r => ({ w: r.weight != null ? fmtNum(r.weight) : '', r: r.reps != null ? String(r.reps) : '',
+      drops: s.drops.filter(d => d.set === r.set).map(d => (d.weight != null ? fmtNum(d.weight) : '')) })) };
+}
+function viewHist() {
+  const h = ui.hist, ex = exById(h.exId); if (!ex) return '';
+  const wt = ex.type === 'weight';
+  const inp = (bind, v, i, k, mode, label) => `<input class="dw" inputmode="${mode}" autocomplete="off" data-bind="${bind}" data-i="${i}"${k != null ? ` data-k="${k}"` : ''} value="${esc(v)}" aria-label="${label}">`;
+  const rows = h.sets.map((s, i) => swipeWrap(`<div class="drop-row hist-set"><span class="drop-lbl">Satz ${i + 1}</span>
+      ${wt ? `${inp('histW', s.w, i, null, 'decimal', `Gewicht Satz ${i + 1}`)}<span class="muted drop-unit">kg</span>` : ''}
+      ${inp('histR', s.r, i, null, 'numeric', `Wiederholungen Satz ${i + 1}`)}<span class="muted drop-unit">Wdh.</span></div>`, 'hset', `data-i="${i}"`)
+    + s.drops.map((w, k) => swipeWrap(`<div class="drop-row hist-drop"><span class="drop-lbl">↳ Drop ${k + 1}</span>
+      ${inp('histD', w, i, k, 'decimal', `Gewicht Drop ${k + 1}`)}<span class="muted drop-unit">kg</span></div>`, 'hdrop', `data-i="${i}" data-k="${k}"`)).join('')).join('');
+  return `<div class="backdrop" data-act="histClose"></div>
+  <div class="sheet" role="dialog" aria-label="Eintrag bearbeiten">
+    <div class="sheet-head"><h3>${fmtDate(toTs(h.date, h.time))}${h.time ? ` · ${h.time}` : ''}</h3><button class="icon-btn" data-act="histClose" aria-label="Schließen">✕</button></div>
+    <div class="hist-sets">${rows || '<p class="empty">Keine Sätze</p>'}</div>
+    <button class="btn primary" data-act="histSave">Speichern</button>
+    <button class="btn" data-act="histClose">Abbrechen</button>
+  </div>`;
+}
+// Max dieser Einheit nach einer Korrektur: automatisch gesetztes Max neu berechnen, von Hand eingetragenes behalten
+function histMax(ex, h, rows) {
+  if (ex.type !== 'weight') return null;
+  const main = rows.filter(r => !r.drop), best = main.length ? Math.max(...main.map(r => r.weight ?? 0)) : null;
+  const before = sessions(ex.id).filter(s => s.t < toTs(h.date, h.time) && s.max != null).pop()?.max ?? null;
+  const auto = best != null && (before == null || best > before) ? best : null;
+  if (h.oldMax == null || h.oldMax === h.oldBest) return main.length ? auto : null;
+  return main.length ? Math.max(h.oldMax, best ?? 0) : null;
+}
+function saveHist() {
+  const h = ui.hist, ex = exById(h.exId); if (!ex) return;
+  const rows = [], errs = [];
+  h.sets.forEach((s, i) => {
+    const w = ex.type === 'weight' ? parseNum(s.w) : null, r = parseNum(s.r);
+    if (ex.type === 'weight' && w == null) errs.push(`Satz ${i + 1}: Gewicht fehlt`);
+    rows.push({ date: h.date, time: h.time, set: i + 1, weight: w, reps: r, tr: h.tr, drop: 0 });
+    s.drops.forEach((dw, k) => {
+      const v = parseNum(dw);
+      if (v == null) errs.push(`Satz ${i + 1}, Drop ${k + 1}: Gewicht fehlt`);
+      rows.push({ date: h.date, time: h.time, set: i + 1, drop: k + 1, weight: v, reps: r, tr: h.tr });
+    });
+  });
+  if (errs.length) return alert(errs.join('\n'));
+  if (!rows.length && !confirm(`Eintrag vom ${fmtDate(toTs(h.date, h.time))}${h.time ? `, ${h.time}` : ''} ganz löschen?`)) return;
+  pushOp({ t: 'session', id: ex.id, date: h.date, time: h.time, tr: h.tr, rows, max: histMax(ex, h, rows) });
+  ui.hist = null; toast(rows.length ? 'Gespeichert' : 'Eintrag gelöscht'); render();
+}
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
 function highlightsHTML(ex, trId) {
   const ss = sessions(ex.id).filter(s => s.sets.length);
@@ -1815,7 +1887,11 @@ function drawChart(el, c, from, to) {
     for (const t of times) if (Math.abs(x(t) - px) < Math.abs(x(best) - px)) best = t;
     const X = x(best);
     cross.setAttribute('x1', X); cross.setAttribute('x2', X); cross.setAttribute('visibility', 'visible');
-    tip.innerHTML = `<div class="tip-date">${fmtDate(best)} · ${hhmm(new Date(best))}</div>` +
+    // Zweites Tippen auf das Fenster öffnet die Einheit dieses Tages zum Korrigieren (›)
+    const sess = sessions(cur.ex.id).find(s => s.t === best && (s.sets.length || s.drops.length));
+    tip.dataset.act = sess ? 'openHist' : ''; tip.dataset.k = sess ? histKey(sess) : '';
+    tip.classList.toggle('tappable', !!sess);
+    tip.innerHTML = `<div class="tip-date">${fmtDate(best)} · ${hhmm(new Date(best))}${sess ? '<span class="chev">›</span>' : ''}</div>` +
       ser.map(s => { const v = valueAt(s, best); return v == null ? '' : `<div><i class="sw ${s.cls}"></i>${esc(s.name)}: <b>${fmtNum(v)} ${c.unit}</b></div>`; }).join('');
     tip.hidden = false;
     const left = X / W * r.width;
@@ -1826,7 +1902,7 @@ function drawChart(el, c, from, to) {
   hit.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse' || ev.buttons) show(ev); });
 }
 document.addEventListener('pointerdown', e => {
-  if (e.target.closest?.('.plot .hit')) return;
+  if (e.target.closest?.('.plot .hit, .plot .tip')) return;
   $$('.plot .tip').forEach(t => { t.hidden = true; });
   $$('.plot .cross').forEach(c => c.setAttribute('visibility', 'hidden'));
 });
@@ -1906,6 +1982,10 @@ const ACTIONS = {
     catch { const ta = $('.strava-text'); if (ta) { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } toast('Markiert'); }
   },
   stravaDone() { ui.strava = ''; render(); },
+  // Verlauf auf der Übungsseite
+  openHist(el) { openHistEdit(cur?.ex?.id, el.dataset.k); render(); },
+  histClose() { ui.hist = null; render(); },
+  histSave() { saveHist(); },
   // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
   openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
   closePicker() { ui.picker = false; render(); },
@@ -2051,6 +2131,8 @@ const ACTIONS = {
       editStruct(t, s => { s.groups = s.groups.filter(g => `g:${g.id}` !== id); });
       toast('Supersatz getrennt'); render();
     }
+    else if (kind === 'hset') { ui.hist.sets.splice(+w.dataset.i, 1); render(); }
+    else if (kind === 'hdrop') { ui.hist.sets[+w.dataset.i].drops.splice(+w.dataset.k, 1); render(); }
     else if (kind === 'drop') {
       const c = cx(w), s = c.entry.sets[+w.dataset.i];
       s.drops.splice(+w.dataset.k, 1); if (!s.drops.length) delete s.drops;
@@ -2193,6 +2275,9 @@ const BIND = {
   homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
   pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); },
   desc(el) { autoGrow(el); },
+  histW(el) { ui.hist.sets[+el.dataset.i].w = el.value; },
+  histR(el) { ui.hist.sets[+el.dataset.i].r = el.value; },
+  histD(el) { ui.hist.sets[+el.dataset.i].drops[+el.dataset.k] = el.value; },
   importFile(el) { const f = el.files && el.files[0]; el.value = ''; if (ui.sync) { ui.sync = false; render(); } if (f) importExcel(f); },
   async media(el) {
     const files = [...(el.files || [])];
@@ -2389,7 +2474,7 @@ document.addEventListener('dragstart', e => { if (e.target.closest && e.target.c
 window.addEventListener('hashchange', () => {
   const { parts: p } = route();
   if (single && !(p[0] === 'ex' && p[1] === single.exId && !p[2])) single = null;
-  ui.picker = false; ui.descEdit = null; ui.sync = false; ui.help = false;
+  ui.picker = false; ui.descEdit = null; ui.sync = false; ui.help = false; ui.hist = null;
   if (ui.rename && !location.hash.includes(ui.rename.split(':')[1])) ui.rename = null;
   if (viewer) { viewer = null; renderViewer(); }
   window.scrollTo(0, 0);
@@ -2415,6 +2500,13 @@ async function init() {
   if (fixed) toast(`Max-Gewicht bei ${fixed} Einträgen an schwerere Sätze angepasst`);
   // Daten dauerhaft behalten (iOS/Browser sollen den Speicher nicht automatisch leeren)
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // Updates sofort: beim Zurückkehren in die App nach einer neuen Version suchen, neue Version lädt die Seite einmal neu
+    const hadSW = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded) { reloaded = true; location.reload(); } });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => {}); });
+  }
 }
 init();

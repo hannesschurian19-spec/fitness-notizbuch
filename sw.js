@@ -1,11 +1,11 @@
 // Service Worker: App offline verfÃ¼gbar machen
-const VERSION = 'fn-v19';
+const VERSION = 'fn-v21';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => Promise.all([
-    c.addAll(SHELL),
+    c.addAll(SHELL.map(u => new Request(u, { cache: 'no-cache' }))),
     fetch(XLSX_CDN, { mode: 'no-cors' }).then(r => c.put(XLSX_CDN, r)),
   ])));
   self.skipWaiting();
@@ -26,7 +26,7 @@ self.addEventListener('fetch', e => {
   if (url.origin !== location.origin) return;
   // Netzwerk zuerst (fÃ¼r Updates), sonst Cache
   e.respondWith(
-    fetch(e.request).then(res => {
+    fetch(new Request(e.request.url, { cache: 'no-cache', credentials: 'same-origin' })).then(res => { // am HTTP-Cache vorbei
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }
       return res;
     }).catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('./')))

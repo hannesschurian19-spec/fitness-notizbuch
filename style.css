@@ -260,6 +260,12 @@ body.viewer-open { overflow: hidden; }
 .drop-unit { font-size: 13px; margin: 0 2px 0 -2px; }
 /* Drop per Wischen löschen: Zeile deckt den roten Knopf ab */
 .swipe[data-kind=drop] { margin-bottom: 6px; border-radius: 8px; }
+/* Verlauf: Einheit bearbeiten */
+.hist-sets { max-height: 55vh; overflow-y: auto; margin-bottom: 12px; }
+.swipe[data-kind=hset], .swipe[data-kind=hdrop] { margin-bottom: 6px; border-radius: 8px; }
+.swipe[data-kind=hset] > .drop-row, .swipe[data-kind=hdrop] > .drop-row { margin-bottom: 0; background: var(--surface); }
+.hist-set .drop-lbl { color: var(--text); font-weight: 600; font-size: 14px; }
+.hist-drop .drop-lbl { padding-left: 12px; }
 .swipe[data-kind=drop] > .drop-row { margin-bottom: 0; background: var(--surface); }
 .drop-row input:disabled { background: var(--surface-2); }
 .drop-head { display: flex; gap: 6px; font-size: 11px; color: var(--muted); }
@@ -352,7 +358,9 @@ body.viewer-open { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
   font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.15); white-space: nowrap;
 }
-.tip-date { color: var(--muted); margin-bottom: 3px; }
+.tip-date { color: var(--muted); margin-bottom: 3px; display: flex; align-items: center; gap: 8px; }
+.tip.tappable { pointer-events: auto; cursor: pointer; }
+.tip .chev { margin-left: auto; font-size: 18px; line-height: 1; color: var(--accent); }
 .chart-empty { color: var(--muted); text-align: center; padding: 40px 0; font-size: 14px; }
 
 /* Auswahl-Fenster */
