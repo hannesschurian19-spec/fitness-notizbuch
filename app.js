@@ -1,7 +1,7 @@
 'use strict';
 /* Hannes Pumper Notizbuch – Fitness-Tracker
    Daten liegen im App-Speicher des Handys (Excel-Arbeitsmappe als base64, Fotos in IndexedDB).
-   „In OneDrive speichern“ exportiert Fitness.xlsx über das Teilen-Menü, „Aus OneDrive laden“ stellt sie wieder her. */
+   „Sichern“ exportiert Fitness.xlsx über das Teilen-Menü, „Laden“ stellt sie wieder her. */
 
 // =====================================================================
 // Konstanten
@@ -17,7 +17,6 @@ const LS = {
   lastExport: 'fn_last_export',
   feedback: 'fn_feedback',   // Feedback-Einträge
   chart: 'fn_chart',         // gewähltes Diagramm (a/b)
-  saveVia: 'fn_save_via',    // Speichern über Teilen-Menü ('') oder Kurzbefehl ('sc')
 };
 
 const OV = 'Übungen';
@@ -471,7 +470,6 @@ function dropSheet(wb, name) {
   wb.SheetNames = wb.SheetNames.filter(n => n !== name);
   if (wb.Workbook?.Sheets) wb.Workbook.Sheets = wb.Workbook.Sheets.filter(s => s.name !== name);
 }
-const SHORTCUT_NAME = 'Fitness speichern';
 // Muss synchron bis zum share()-Aufruf laufen, sonst blockiert iOS das Teilen-Menü
 function exportExcel() {
   const b64 = localStorage.getItem(LS.wb);
@@ -489,18 +487,9 @@ function exportExcel() {
     localStorage.removeItem(LS.dirty);
     localStorage.setItem(LS.lastExport, String(Date.now()));
     ui.exportPrompt = false;
-    toast('Excel gespeichert');
+    toast('Gesichert');
     render();
   };
-  // Kurzbefehl: Excel als Base64 in die Zwischenablage, Kurzbefehl speichert sie an seinem festen Ort (ohne Nachfrage)
-  if (localStorage.getItem(LS.saveVia) === 'sc' && navigator.clipboard?.writeText) {
-    const b64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' });
-    navigator.clipboard.writeText(b64).then(() => {
-      location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}`;
-      done();
-    }).catch(e => alert('Kopieren fehlgeschlagen: ' + e.message));
-    return;
-  }
   if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer: coarse)').matches) {
     navigator.share({ files: [file] }).then(done).catch(e => { if (e.name !== 'AbortError') alert('Teilen fehlgeschlagen: ' + e.message); });
   } else {
@@ -546,15 +535,15 @@ async function importExcel(file) {
 }
 function lastExportText() {
   const t = +localStorage.getItem(LS.lastExport);
-  if (!t) return 'Noch nie in OneDrive gespeichert.';
+  if (!t) return 'Noch nie gesichert';
   const days = Math.floor((Date.now() - t) / 864e5);
-  return `Zuletzt gespeichert: ${fmtDate(t)}, ${hhmm(new Date(t))} Uhr${days >= 1 ? ` (vor ${days} ${days === 1 ? 'Tag' : 'Tagen'})` : ''}`;
+  return `Gesichert: ${fmtDate(t)}, ${hhmm(new Date(t))} Uhr${days >= 1 ? ` (vor ${days} ${days === 1 ? 'Tag' : 'Tagen'})` : ''}`;
 }
 function saveBadge() {
   const dirty = !!localStorage.getItem(LS.dirty);
   return dirty
-    ? '<button class="sync s-warn" data-act="openSync" title="Nicht gesichert – tippen für Speichern/Laden" aria-label="Nicht gesichert, OneDrive-Auswahl öffnen">✕</button>'
-    : '<button class="sync s-ok" data-act="openSync" title="Alles in OneDrive gesichert – tippen für Speichern/Laden" aria-label="Gesichert, OneDrive-Auswahl öffnen">✓</button>';
+    ? '<button class="sync s-warn" data-act="openSync" title="Nicht gesichert" aria-label="Nicht gesichert, Daten öffnen">✕</button>'
+    : '<button class="sync s-ok" data-act="openSync" title="Gesichert" aria-label="Gesichert, Daten öffnen">✓</button>';
 }
 
 // =====================================================================
@@ -581,11 +570,11 @@ function viewFeedbackList() {
   const list = feedbackList().sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
   return `${header('Feedback', { back: ui.fbFrom?.hash || '#/', fb: false })}
   <main>
-    <a class="btn add" href="#/fb/new">+ Feedback hinzufügen</a>
+    <a class="btn add" href="#/fb/new">+ Feedback</a>
     <div class="list fb-list">
       ${list.map(f => swipeWrap(`<a class="row fb-row" href="#/fb/${f.id}"><span class="row-name fb-text"><b>${esc(f.title)}</b>
         <small class="muted">${fmtDate(toTs(f.date, f.time))}, ${esc(f.time)} · ${esc(f.page)}</small></span><span class="chev">›</span></a>`, 'fb', `data-id="${f.id}"`)).join('')
-        || '<p class="empty">Noch kein Feedback. Neue Einträge landen beim Speichern in OneDrive im Blatt „Feedback“.</p>'}
+        || '<p class="empty">Noch kein Feedback.</p>'}
     </div>
   </main>`;
 }
@@ -604,7 +593,7 @@ function viewFeedbackEdit(id) {
     <div class="actions">
       <button class="btn primary" data-act="saveFb">Speichern</button>
       <a class="btn" href="#/fb">Abbrechen</a>
-      ${id ? '<button class="btn danger-outline" data-act="delFb">Feedback löschen</button>' : ''}
+      ${id ? '<button class="btn danger-outline" data-act="delFb">Löschen</button>' : ''}
     </div>
   </main>`;
 }
@@ -782,8 +771,8 @@ document.addEventListener('keydown', e => {
 // drops = Dropsätze direkt nach dem Satz: [{ w, r }] (leer = grauer Vorschlag)
 const newSet = () => ({ w: null, r: null, ok: false });
 const newDrop = () => ({ w: null, r: null });
-// Vorschlag für Drop k (0 = erster): Satzgewicht / (k + 2), also 1. Drop die Hälfte, 2. Drop ein Drittel …; auf 2,5 kg gerundet
-const dropWeight = (w, k = 0) => { const raw = w / (k + 2), v = Math.round(raw / 2.5) * 2.5; return v > 0 ? v : Math.round(raw * 2) / 2; };
+// Drop-Vorschlag: halbiert das vorherige Gewicht (Satz bzw. Drop davor), auf 2,5 kg gerundet
+const dropWeight = w => { const raw = w / 2, v = Math.round(raw / 2.5) * 2.5; return v > 0 ? v : Math.round(raw * 2) / 2; };
 const clampReps = (ex, v) => Math.max(0, v);
 // eingetippte Wiederholungen: leer/ungültig = kein Eintrag (grauer Vorschlag gilt)
 const toReps = v => { const n = parseInt(String(v).trim(), 10); return n >= 0 ? n : null; };
@@ -881,7 +870,8 @@ function setInfoBase(ex, entry, i) {
 // Wiederholungen immer wie der Satz
 function dropInfo(ex, entry, i, k) {
   const d = entry.sets[i].drops[k], set = setInfo(ex, entry, i);
-  const sug = set.weight != null ? dropWeight(set.weight, k) : null;
+  const prev = k ? dropInfo(ex, entry, i, k - 1).weight : set.weight; // Drop davor (eingetragen oder Vorschlag)
+  const sug = prev != null ? dropWeight(prev) : null;
   const wTyped = parseNum(d.w);
   return { ph: sug != null ? { weight: sug, reps: set.reps } : null, weight: wTyped ?? sug, reps: set.reps, ghostW: wTyped == null, ghostR: false };
 }
@@ -1005,24 +995,22 @@ const notFound = () => `${header('Nicht gefunden', { back: '#/' })}<main><p clas
 function viewSync() {
   const dirty = !!localStorage.getItem(LS.dirty);
   return `<div class="backdrop" data-act="closeSync"></div>
-  <div class="sheet" role="dialog" aria-label="OneDrive">
-    <div class="sheet-head"><h3>OneDrive</h3><button class="icon-btn" data-act="closeSync" aria-label="Schließen">✕</button></div>
-    <p class="muted sheet-note">${lastExportText()}${dirty ? '<br><b class="warn">Es gibt ungesicherte Änderungen.</b>' : ''}</p>
-    <p class="muted sheet-note">Speichern über</p>
-    <div class="seg-switch">${[['', 'Teilen'], ['sc', 'Kurzbefehl']].map(([v, l]) => `<button class="${(localStorage.getItem(LS.saveVia) || '') === v ? 'on' : ''}" data-act="saveVia" data-v="${v}">${l}</button>`).join('')}</div>
-    <button class="btn primary" data-act="syncExport">In OneDrive speichern</button>
-    <label class="btn">Aus OneDrive laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
+  <div class="sheet" role="dialog" aria-label="Daten">
+    <div class="sheet-head"><h3>Daten</h3><button class="icon-btn" data-act="closeSync" aria-label="Schließen">✕</button></div>
+    <p class="muted sheet-note">${lastExportText()}${dirty ? '<br><b class="warn">Nicht gesichert</b>' : ''}</p>
+    <button class="btn primary" data-act="syncExport">Sichern</button>
+    <label class="btn">Laden<input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-bind="importFile" hidden></label>
   </div>`;
 }
 // ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
-const DROP_HELP = '„+ Drop“ hängt einen Dropsatz an: Gewicht = Satzgewicht ÷ (Drop-Nummer + 1), also 1. Drop die Hälfte, 2. Drop ein Drittel. −/+ ändert das Gewicht um 2,5 kg, die Wiederholungen sind immer die des Satzes. Nach links wischen über die Drop-Zeile löscht ihn.';
+const DROP_HELP = '„+ Drop“ hängt einen Dropsatz an: jeder Drop halbiert das Gewicht davor, also 1. Drop die Hälfte des Satzes, 2. Drop die Hälfte des 1. Drops. −/+ ändert das Gewicht um 2,5 kg, die Wiederholungen sind immer die des Satzes. Nach links wischen über die Drop-Zeile löscht ihn.';
 // Begriffe: stehen in jedem Helpcenter-Fenster unten
 const HELP_TERMS = `<ul class="help-terms">
   <li><b>Supersatz:</b> zwei oder mehr Übungen ohne Pause im Wechsel. Eine Runde = je ein Satz jeder Übung, erst danach kommt die Pause.</li>
   <li><b>Pyramide:</b> die Wiederholungen steigen Satz für Satz um 1 bis zur Spitze und fallen dann wieder (z. B. 1, 2, 3, 2, 1). Das Gewicht bleibt gleich.</li>
   <li><b>Dropsatz (Drop):</b> direkt nach einem Satz ohne Pause mit weniger Gewicht weitermachen, bis zur Erschöpfung.</li>
 </ul>`;
-const HELP_TOP = 'Oben rechts: <b>!</b> öffnet dieses Helpcenter, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles in OneDrive gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Speichern und Laden.';
+const HELP_TOP = 'Oben rechts: <b>!</b> öffnet dieses Helpcenter, die <b>Sprechblase</b> das Feedback, der runde Knopf zeigt, ob alles gesichert ist (grüner ✓ / rotes ✕). Antippen öffnet Sichern und Laden.';
 function helpContent() {
   const { parts: p } = route();
   const li = a => `<ul>${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
@@ -1031,10 +1019,10 @@ function helpContent() {
     'Seite, Datum und Uhrzeit werden automatisch gespeichert.',
     '„Speichern“ übernimmt den Eintrag, „Feedback löschen“ entfernt ihn.'])];
   if (p[0] === 'fb') return ['Du befindest dich auf der <b>Feedback-Seite</b>. Hier sammelst du Ideen und Fehler zur App.', li([
-    '„+ Feedback hinzufügen“ legt einen neuen Eintrag an. Die App merkt sich, von welcher Seite du kamst.',
+    '„+ Feedback“ legt einen neuen Eintrag an. Die App merkt sich, von welcher Seite du kamst.',
     'Antippen öffnet einen Eintrag zum Bearbeiten.',
     'Nach links wischen → „Löschen“ (z. B. wenn erledigt).',
-    'Beim Speichern in OneDrive landen die Einträge im Blatt „Feedback“ der Excel.'])];
+    'Beim Sichern landen die Einträge im Blatt „Feedback“ der Excel.'])];
   if (p[0] === 'tr' && p[2] === 'g') {
     const run = draft()?.trainingId === p[1], t = trById(p[1]), g = trGroups(t).find(x => x.id === p[3]);
     const pyr = !!g && g.ex.some(x => trPyr(t)[x]);
@@ -1050,7 +1038,7 @@ function helpContent() {
         DROP_HELP,
       ] : [
         'Jede Runde steht in einem farbigen Kasten, darin je Übung eine Satzkarte.',
-        '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
+        '„+ Runde“ hängt bei allen Übungen eine Runde an.',
         '„Runde …“ lange drücken und ziehen verschiebt eine Runde, nach links wischen über „Satz …“ löscht einen Satz.',
         'Löschst du den letzten Satz einer Übung, wird sie aus dem Supersatz genommen und steht wieder einzeln im Training (bleiben weniger als 2 Übungen, löst sich der Supersatz auf).',
       ]),
@@ -1069,7 +1057,7 @@ function helpContent() {
     ] : [
       bw ? 'Je Satz trägst du die Wiederholungen ein (−/+ zählt schnell hoch oder runter).'
         : 'Je Satz trägst du Gewicht und Wiederholungen ein, „% vom Max“ rechnet die App aus. −/+ ändert die Wiederholungen.',
-      '„+ Satz hinzufügen“ hängt unten einen Satz an (mit den Werten des letzten Satzes).',
+      '„+ Satz“ hängt unten einen Satz an (mit den Werten des letzten Satzes).',
       'Kopfzeile „Satz …“ lange drücken und ziehen verschiebt, nach links wischen löscht den Satz.',
       ...(bw ? [] : [DROP_HELP]),
     ];
@@ -1081,10 +1069,10 @@ function helpContent() {
       'Satzanzahl, Satzschema und Dropsätze ändern sich hier nur für diese Einheit. Beim Beenden fragt die App, ob sie ins Training übernommen werden.',
       ...(bw ? [] : ['Ist ein Satz schwerer als dein Max, hebt die App das Max automatisch an.']),
       chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
-    if (m === 'single') return ['Du befindest dich auf der <b>Übungsseite</b> bei „Einzelne Übung erfassen“ (ohne Training).', li([
+    if (m === 'single') return ['Du befindest dich auf der <b>Übungsseite</b> bei „Einzeln erfassen“ (ohne Training).', li([
       ...sets, 'Graue Werte sind vom letzten Mal.', '„Speichern“ schreibt die Werte (auch die grauen) unter „Einzeln“ in die Excel-Daten, „Abbrechen“ verwirft sie.'])];
     if (m === 'plan') return ['Du befindest dich auf der <b>Übungsseite</b> in der Planung eines Trainings. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.', li([
-      scheme, ...(py ? sets : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.',
+      scheme, ...(py ? sets : ['Satzanzahl planen: „+ Satz“ hängt an, nach links wischen löscht.',
         ...(bw ? [] : ['„+ Drop“ plant einen Dropsatz nach diesem Satz, nach links wischen über die Drop-Zeile entfernt ihn.'])]),
       'Satzanzahl, Satzschema und Dropsätze gelten nur für dieses Training und werden sofort dauerhaft gespeichert.',
       'Die Werte trägst du ein, sobald das Training läuft.', chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
@@ -1097,27 +1085,26 @@ function helpContent() {
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
       `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training und Zeitraum. Antippen zeigt die Werte eines Tages.`,
       'Fotos & Videos: „Aufnehmen“ oder „Hochladen“, Antippen öffnet die Vollbild-Ansicht (★ macht ein Foto zum Übungsbild).',
-      '„Einzelne Übung erfassen“ ganz unten trägt Werte ohne Training ein.'])];
+      '„Einzeln erfassen“ ganz unten trägt Werte ohne Training ein.'])];
   }
   if (p[0] === 'tr' && p[1]) {
     const run = draft()?.trainingId === p[1];
     return ['Du befindest dich auf der <b>Trainingsseite</b>. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.', li([
-      run ? 'Das Training läuft: Übung antippen, Werte eintragen. Gespeichert werden nur Übungen mit grünem ✓ (eine Übung bekommt ihn, sobald sie Werte hat: eingetragene oder, nach dem Öffnen, die grauen vom letzten Mal). Ohne ✓ wird nichts gespeichert. „Training beenden“ speichert, „Abbrechen ohne Speichern“ verwirft alles.'
+      run ? 'Das Training läuft: Übung antippen, Werte eintragen. Gespeichert werden nur Übungen mit grünem ✓ (eine Übung bekommt ihn, sobald sie Werte hat: eingetragene oder, nach dem Öffnen, die grauen vom letzten Mal). Ohne ✓ wird nichts gespeichert. „Training beenden“ speichert, „Abbrechen“ verwirft alles.'
         : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier dauerhaft: Übungen, Reihenfolge, Supersätze und je Übung Satzanzahl, Satzschema und Dropsätze.',
       'Jede Übung zeigt ihre Satzzahl, ggf. „Pyramide“.',
       'Satzanzahl, Satzschema und Dropsätze gelten <b>nur für dieses Training</b>. Dieselbe Übung kann in einem anderen Training andere Sätze haben.',
       'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
-      '„+ Übung hinzufügen“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
+      '„+ Übung“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
       'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
       '„Supersatz bilden“ verbindet Übungen, die du ohne Pause im Wechsel machst (farbiger Kasten, Antippen öffnet die Supersatz-Seite, Wischen → „Trennen“).',
       ...(run ? ['Im laufenden Training gelten alle Änderungen (Übungen, Reihenfolge, Supersätze, Satzanzahl, Satzschema, Dropsätze) nur für diese Einheit. Nach „Training beenden“ fragt die App, ob das Training so übernommen werden soll.', 'Danach zeigt die Karte „Für Strava“ das Training als Text (nur Übungen mit grünem ✓). „Kopieren“ und in Strava bei einer Aktivität „Krafttraining“ in die Beschreibung einfügen.'] : [])])];
   }
   return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
-    '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training hinzufügen“ legt ein neues an.',
-    '<b>Übungen</b> stehen alphabetisch darunter, mit Suche. Antippen zeigt Highlights, Graph und Fotos. „+ Übung hinzufügen“ fragt nach dem Typ (Gewicht oder Körpergewicht).',
+    '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training“ legt ein neues an.',
+    '<b>Übungen</b> stehen alphabetisch darunter, mit Suche. Antippen zeigt Highlights, Graph und Fotos. „+ Übung“ fragt nach dem Typ (Gewicht oder Körpergewicht).',
     'Nach links wischen → „Löschen“ (bei Trainings bleiben die Übungen erhalten).',
-    'Alle Daten liegen auf diesem Handy. Über den runden Knopf oben rechts speicherst du sie als Excel in OneDrive oder lädst sie von dort.',
-    'Speichern über <b>„Teilen“</b>: Ordner im Teilen-Menü wählen. Über <b>„Kurzbefehl“</b>: Die App kopiert die Daten und startet den iPhone-Kurzbefehl „Fitness speichern“, der sie ohne Nachfrage an seinem festen Ort sichert. Einrichten in der App Kurzbefehle: „Zwischenablage abrufen“ → „Base64-Codierung“ (Decodieren) → „Namen festlegen“ (Fitness.xlsx) → „Datei sichern“ (Ordner wählen, „Fragen, wo gesichert werden soll“ aus, „Überschreiben“ an).',
+    'Alle Daten liegen auf diesem Handy. Der runde Knopf oben rechts öffnet „Daten“: „Sichern“ speichert sie als Excel über das Teilen-Menü (Ort frei wählbar), „Laden“ holt sie zurück.',
     'Namen änderst du überall per Doppeltipp.'])];
 }
 function viewHelp() {
@@ -1169,7 +1156,7 @@ function structDiff(t, d) {
   if (!lines.length) return null;
   return { trId: t.id, ids, sets, drops, groups: structuredClone(groups), pyr: structuredClone(pyr), lines, base };
 }
-// „Nur für dieses Mal“ soll ehrlich sein: Satzanzahl und Drops vom Start festhalten,
+// „Nur heute“ soll ehrlich sein: Satzanzahl und Drops vom Start festhalten,
 // sonst käme beim nächsten Mal über „wie beim letzten Mal“ doch die geänderte Zahl
 function pinPlan(t, a) {
   let ch = false;
@@ -1179,14 +1166,11 @@ function pinPlan(t, a) {
   if (ch) saveTrainings();
 }
 function viewAdopt() {
-  const a = ui.adopt, t = trById(a.trId);
   return `<div class="backdrop"></div>
   <div class="sheet" role="dialog" aria-label="Training anpassen">
     <div class="sheet-head"><h3>Training anpassen?</h3></div>
-    <p class="muted">In dieser Einheit hast du den Aufbau von „${esc(t?.name || '')}“ geändert:</p>
-    <ul class="adopt-list">${a.lines.map(l => `<li>${l}</li>`).join('')}</ul>
-    <button class="btn primary" data-act="adoptYes">Ins Training übernehmen</button>
-    <button class="btn" data-act="adoptNo">Nur für dieses Mal</button>
+    <button class="btn primary" data-act="adoptYes">Übernehmen</button>
+    <button class="btn" data-act="adoptNo">Nur heute</button>
   </div>`;
 }
 // ---------- Nach dem Training: Text für Strava (in die Beschreibung einer Krafttraining-Aktivität)
@@ -1228,14 +1212,12 @@ function viewStrava() {
     <button class="btn" data-act="stravaDone">Fertig</button>
   </div>`;
 }
-// ---------- Nach dem Training: in OneDrive speichern?
+// ---------- Nach dem Training: Daten sichern?
 function viewExportPrompt() {
   return `<div class="backdrop" data-act="closeExport"></div>
-  <div class="sheet" role="dialog" aria-label="In OneDrive speichern">
-    <div class="sheet-head"><h3>In OneDrive speichern?</h3><button class="icon-btn" data-act="closeExport" aria-label="Schließen">✕</button></div>
-    ${localStorage.getItem(LS.saveVia) === 'sc' ? `<p class="muted">Der Kurzbefehl <b>„${SHORTCUT_NAME}“</b> speichert die Datei an seinem festen Ort. Danach zurück in die App wechseln.</p>`
-      : '<p class="muted">Im nächsten Fenster <b>„In Dateien sichern“</b> wählen, dann <b>OneDrive → Fitness</b> und die vorhandene Datei <b>ersetzen</b>.</p>'}
-    <button class="btn primary" data-act="export">In OneDrive speichern</button>
+  <div class="sheet" role="dialog" aria-label="Daten sichern">
+    <div class="sheet-head"><h3>Daten sichern?</h3><button class="icon-btn" data-act="closeExport" aria-label="Schließen">✕</button></div>
+    <button class="btn primary" data-act="export">Sichern</button>
     <button class="btn" data-act="closeExport">Später</button>
   </div>`;
 }
@@ -1259,13 +1241,13 @@ function viewHome() {
         const n = t.exercises.filter(exById).length;
         return swipeWrap(`<a class="card" href="#/tr/${t.id}"><span class="card-title">${esc(t.name)}</span><span class="muted">${n} ${n === 1 ? 'Übung' : 'Übungen'}</span></a>`, 'tr', `data-id="${t.id}"`);
       }).join('') || '<p class="empty">Noch keine Trainings.</p>'}
-      <button class="btn add" data-act="newTr">+ Training hinzufügen</button>
+      <button class="btn add" data-act="newTr">+ Training</button>
     </section>
     <section>
       <h2>Übungen</h2>
       <input class="search" type="search" placeholder="Übung suchen…" data-bind="homeSearch" value="${esc(ui.homeSearch)}">
       <div id="exlist">${homeExList()}</div>
-      <button class="btn add" data-act="newEx">+ Übung hinzufügen</button>
+      <button class="btn add" data-act="newEx">+ Übung</button>
     </section>
   </main>`;
 }
@@ -1319,12 +1301,12 @@ function viewTraining(id) {
   const free = ids.filter(x => !groupOf(t, x, ids)).length;
   const listBtns = `<div class="set-btns">
       <button class="btn grp-btn" data-act="openGroup" ${free > 1 ? '' : 'disabled'}>Supersatz bilden</button>
-      <button class="btn add" data-act="openPicker" data-pos="${ids.length}">+ Übung hinzufügen</button>
+      <button class="btn add" data-act="openPicker" data-pos="${ids.length}">+ Übung</button>
     </div>`;
   let actions;
   if (running) {
     actions = `<button class="btn primary" data-act="finish">Training beenden</button>
-      <button class="btn danger-outline" data-act="abort">Abbrechen ohne Speichern</button>`;
+      <button class="btn danger-outline" data-act="abort">Abbrechen</button>`;
   } else if (other) {
     actions = `<p class="hint">Es läuft bereits das Training „${esc(other.name)}“. <a href="#/tr/${other.id}">Dorthin wechseln</a></p>`;
   } else {
@@ -1406,7 +1388,7 @@ function viewGroup(trId, gid) {
     ${running ? '<p class="pill">Training läuft</p>' : ''}
     ${pyr ? `<div id="pyr">${pyrHTML()}</div>`
       : `<div id="rounds" data-setsort="rounds">${roundsHTML()}</div>
-    <button class="btn add" data-act="addRound">+ Runde hinzufügen</button>`}
+    <button class="btn add" data-act="addRound">+ Runde</button>`}
     ${schemeSwitch(pyr, 'grpScheme')}
   </main>`;
 }
@@ -1515,7 +1497,7 @@ function viewPicker() {
     <div class="sheet-head"><h3>Übung hinzufügen</h3><button class="icon-btn" data-act="closePicker" aria-label="Schließen">✕</button></div>
     <input class="search" type="search" placeholder="Übung suchen…" data-bind="pickSearch" value="${esc(ui.pickSearch)}">
     <div id="picklist" class="sheet-list">${pickList(pickCandidates())}</div>
-    <button class="btn add" data-act="newEx">+ Neue Übung erstellen</button>
+    <button class="btn add" data-act="newEx">+ Neue Übung</button>
   </div>`;
 }
 const pickList = list => list.map(ex => `<button class="row" data-act="pick" data-id="${ex.id}">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span><span class="chev">+</span></button>`).join('')
@@ -1633,7 +1615,7 @@ function viewExercise(exId, trId) {
   <main class="exercise ${editable ? 'editing' : 'viewing'}">
     ${ex.photo ? `<div class="photo-lg tappable" data-photo="${esc(ex.photo)}" data-act="openTitle" data-ex="${exId}" aria-label="Galerie öffnen"></div>` : ''}
     ${mode === 'training' ? `<p class="pill">Training läuft</p>` : ''}
-    ${mode === 'single' ? `<p class="pill">Einzelne Übung erfassen</p>` : ''}
+    ${mode === 'single' ? `<p class="pill">Einzeln erfassen</p>` : ''}
     ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
     ${mode === 'single' ? '<div class="actions"><button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button></div>' : ''}
     <section class="charts">
@@ -1650,7 +1632,7 @@ function viewExercise(exId, trId) {
       <div class="chart" id="chart1"></div>
     </section>
     ${galSection(exId)}
-    ${mode === 'view' && !trId ? '<div class="actions"><button class="btn primary" data-act="startSingle">Einzelne Übung erfassen</button></div>' : ''}
+    ${mode === 'view' && !trId ? '<div class="actions"><button class="btn primary" data-act="startSingle">Einzeln erfassen</button></div>' : ''}
   </main>`;
 }
 
@@ -1663,7 +1645,7 @@ function entryHTML(ex, entry, trId, mx) {
     </div>` : ''}
     ${pyrOf(ex, entry) ? `<div id="pyr">${pyrHTML()}</div>`
       : `<div id="sets" data-setsort="sets">${setsHTML()}</div>
-    <button class="btn add" data-act="addSet">+ Satz hinzufügen</button>`}
+    <button class="btn add" data-act="addSet">+ Satz</button>`}
     ${trId && trById(trId) ? schemeSwitch(!!pyrOf(ex, entry), 'scheme') : ''}`;
 }
 // Übersicht (nicht in der Eingabe): nur die Highlights aus den Daten
@@ -1857,7 +1839,6 @@ const ACTIONS = {
   closeExport() { ui.exportPrompt = false; render(); },
   openSync() { ui.sync = true; render(); },
   closeSync() { ui.sync = false; render(); },
-  saveVia(el) { if (el.dataset.v) localStorage.setItem(LS.saveVia, el.dataset.v); else localStorage.removeItem(LS.saveVia); render(); },
   syncExport() { ui.sync = false; render(); exportExcel(); },
   openHelp() { ui.help = true; render(); },
   closeHelp() { ui.help = false; render(); },
@@ -1921,8 +1902,8 @@ const ACTIONS = {
   adoptNo() { ui.adopt = null; ui.exportPrompt = !!localStorage.getItem(LS.dirty); render(); },
   // Strava-Text: Kopieren (iOS braucht den Tipp als Auslöser), sonst Text markieren
   async stravaCopy() {
-    try { await navigator.clipboard.writeText(ui.strava); toast('Kopiert – in Strava in die Beschreibung einfügen'); }
-    catch { const ta = $('.strava-text'); if (ta) { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } toast('Text markiert – „Kopieren“ wählen'); }
+    try { await navigator.clipboard.writeText(ui.strava); toast('Kopiert'); }
+    catch { const ta = $('.strava-text'); if (ta) { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length); } toast('Markiert'); }
   },
   stravaDone() { ui.strava = ''; render(); },
   // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
@@ -2139,7 +2120,7 @@ const ACTIONS = {
 
 function deleteExercise(ex) {
   if (!ex) return false;
-  if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen sowie alle Fotos und Videos werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden (nur über den OneDrive-Versionsverlauf).`)) return false;
+  if (!confirm(`„${ex.name}“ wirklich löschen?\n\nDas Excel-Blatt mit allen Einträgen sowie alle Fotos und Videos werden ebenfalls gelöscht. Das kann nicht rückgängig gemacht werden.`)) return false;
   discardGallery(ex.id);
   if (ex.photo) forgetMedia(ex.photo);
   pushOp({ t: 'delEx', id: ex.id });
