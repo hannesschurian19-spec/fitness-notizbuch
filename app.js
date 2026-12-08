@@ -303,6 +303,23 @@ const pushOp = op => commitOps([op]);
 function saveTrainings() { saveJSON(LS.trainings, state.trainings); markDirty(); }
 function markDirty() { localStorage.setItem(LS.dirty, '1'); updateSaveBadge(); }
 const draft = () => loadJSON(LS.draft, null);
+// Laufende Einheit dieses Trainings (nur lesen, zwischengespeichert) oder null
+function sessOf(t) {
+  const raw = localStorage.getItem(LS.draft);
+  if (raw !== sessOf.raw) { sessOf.raw = raw; try { sessOf.d = raw ? JSON.parse(raw) : null; } catch { sessOf.d = null; } }
+  const d = sessOf.d;
+  return d && t && d.trainingId === t.id ? d : null;
+}
+// Supersätze und Satzschema: im laufenden Training gilt die Kopie der Einheit (Änderungen nur für dieses Mal)
+const trGroups = t => sessOf(t)?.groups || t?.groups || [];
+const trPyr = t => sessOf(t)?.pyr || t?.pyr || {};
+function editStruct(t, fn) {
+  const d = draft();
+  if (d && d.trainingId === t.id) {
+    const s = { groups: structuredClone(d.groups || t.groups || []), pyr: structuredClone(d.pyr || t.pyr || {}) };
+    fn(s); d.groups = s.groups; d.pyr = s.pyr; saveDraft(d);
+  } else { t.groups ||= []; t.pyr ||= {}; fn(t); saveTrainings(); }
+}
 const saveDraft = d => saveJSON(LS.draft, d);
 
 const exById = id => state.model.exercises.find(e => e.id === id);
@@ -388,7 +405,7 @@ function trainingsSheet() {
       Object.entries(t.sets || {}).filter(([id, n]) => exById(id) && n > 0).map(([id, n]) => `${nm(id)}=${n}`).join(', '),
       Object.keys(t.pyr || {}).filter(id => exById(id)).map(id => `${nm(id)}=ja`).join(', '),
       (t.groups || []).map(g => g.ex.map(nm).filter(Boolean)).filter(l => l.length > 1).map(l => l.join(' + ')).join('; '),
-      Object.entries(t.drops || {}).filter(([id, a]) => exById(id) && Array.isArray(a) && a.some(Boolean)).map(([id, a]) => `${nm(id)}=${a.join('/')}`).join(', ')])];
+      Object.entries(t.drops || {}).filter(([id, a]) => exById(id) && Array.isArray(a) && a.length).map(([id, a]) => `${nm(id)}=${a.join('/')}`).join(', ')])];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [{ wch: 14 }, { wch: 22 }, { wch: 30 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }, { wch: 50 }, { wch: 40 }];
   return ws;
@@ -419,7 +436,7 @@ function parseDropList(s, exercises) {
   const out = {};
   for (const [id, v] of parseNameList(s, exercises)) {
     const a = v.split('/').map(x => Math.max(0, parseInt(x, 10) || 0));
-    if (a.some(Boolean)) out[id] = a;
+    if (a.length) out[id] = a; // „0/0/0“ = bewusst keine Drops geplant
   }
   return out;
 }
@@ -760,7 +777,7 @@ const clampReps = (ex, v) => Math.max(0, v);
 // eingetippte Wiederholungen: leer/ungültig = kein Eintrag (grauer Vorschlag gilt)
 const toReps = v => { const n = parseInt(String(v).trim(), 10); return n >= 0 ? n : null; };
 // Pyramiden-Einstellung der Übung im Training dieser Eingabe (null = normal)
-const pyrOf = (ex, entry) => (entry?.trId && trById(entry.trId)?.pyr?.[ex.id]) || null;
+const pyrOf = (ex, entry) => (entry?.trId && trPyr(trById(entry.trId))[ex.id]) || null;
 // Name des Trainings, zu dem eine Eingabe gehört (null = Einzelerfassung)
 const entryTr = entry => entry?.trId ? (trById(entry.trId)?.name ?? null) : null;
 // Satzanzahl: im Training die dort zuletzt verwendete, sonst die der Übung, sonst aus den Einträgen
@@ -777,7 +794,7 @@ function rememberDrops(t, ex, entry) {
   if (!t || ex.type !== 'weight') return false;
   const cnt = dropCounts(entry), old = JSON.stringify(t.drops?.[ex.id] || null);
   t.drops ||= {};
-  if (cnt.some(Boolean)) t.drops[ex.id] = cnt; else delete t.drops[ex.id];
+  if (cnt.some(Boolean) || t.drops[ex.id]) t.drops[ex.id] = cnt; // einmal geplant: auch „keine Drops“ bleibt Plan
   return JSON.stringify(t.drops[ex.id] || null) !== old;
 }
 function newEntry(ex, trId = null) {
@@ -948,7 +965,7 @@ function render() {
   if (p[0] !== 'fb' || !p[1]) fbForm = null;
   openSwipe = null; sw = null;
   if (ui.grpPick && ui.grpPick.key !== location.hash) ui.grpPick = null;
-  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.exportPrompt ? viewExportPrompt() : '');
+  app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.adopt ? viewAdopt() : ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   afterRender.forEach(fn => fn());
 }
@@ -1006,8 +1023,8 @@ function helpContent() {
     'Nach links wischen → „Löschen“ (z. B. wenn erledigt).',
     'Beim Speichern in OneDrive landen die Einträge im Blatt „Feedback“ der Excel.'])];
   if (p[0] === 'tr' && p[2] === 'g') {
-    const run = draft()?.trainingId === p[1], t = trById(p[1]), g = t?.groups?.find(x => x.id === p[3]);
-    const pyr = !!g && g.ex.some(x => t.pyr?.[x]);
+    const run = draft()?.trainingId === p[1], t = trById(p[1]), g = trGroups(t).find(x => x.id === p[3]);
+    const pyr = !!g && g.ex.some(x => trPyr(t)[x]);
     return ['Du befindest dich auf der <b>Supersatz-Seite</b>. Die Übungen eines Supersatzes machst du ohne Pause im Wechsel: Runde 1 = Satz 1 jeder Übung, Runde 2 = Satz 2 usw.', li([
       run ? 'Das Training läuft: Werte eintragen. Graue Werte sind vom letzten Mal und werden beim Beenden gespeichert, wenn du nichts änderst.'
         : 'Das Training läuft nicht: Die Werte sind gesperrt, du planst Runden, Satzschema und Dropsätze.',
@@ -1022,13 +1039,16 @@ function helpContent() {
         'Jede Runde steht in einem farbigen Kasten, darin je Übung eine Satzkarte.',
         '„+ Runde hinzufügen“ hängt bei allen Übungen eine Runde an.',
         '„Runde …“ lange drücken und ziehen verschiebt eine Runde, nach links wischen über „Satz …“ löscht einen Satz.',
+        'Löschst du den letzten Satz einer Übung, wird sie aus dem Supersatz genommen und steht wieder einzeln im Training (bleiben weniger als 2 Übungen, löst sich der Supersatz auf).',
       ]),
+      run ? 'Änderungen an Runden, Satzschema und Supersatz gelten nur für diese Einheit. Beim Beenden fragt die App, ob sie ins Training übernommen werden.'
+        : 'Was du hier planst, wird sofort dauerhaft für dieses Training gespeichert.',
       'Der Übungsname öffnet die Übersicht der Übung (Highlights, Graph, Fotos).',
       'Zurück geht es mit ‹ oben links.'])];
   }
   if ((p[0] === 'tr' && p[2] === 'ex') || p[0] === 'ex') {
     const ex = exById(p[0] === 'ex' ? p[1] : p[3]), bw = ex?.type === 'bw', m = cur?.mode;
-    const t = p[0] === 'tr' ? trById(p[1]) : null, py = !!(t && ex && t.pyr?.[ex.id]);
+    const t = p[0] === 'tr' ? trById(p[1]) : null, py = !!(t && ex && trPyr(t)[ex.id]);
     const sets = py ? [
       'Satzschema Pyramide: Satz 1 hat 1 Wiederholung, Satz 2 hat 2 usw. bis zur Spitze und wieder zurück (z. B. 1 … 5 … 1). Das Diagramm zeigt die Wiederholungen je Satz.',
       '„Spitze −/+“ ändert die höchste Wiederholungszahl um 1, das sind 2 Sätze mehr oder weniger.',
@@ -1044,7 +1064,8 @@ function helpContent() {
     const chart = 'Der Graph zeigt nur die Werte dieses Trainings.';
     if (m === 'training') return ['Du befindest dich auf der <b>Übungsseite</b> im laufenden Training.', li([
       scheme, ...sets,
-      'Graue Werte sind vom letzten Mal (bevorzugt aus diesem Training). Gespeichert wird bei „Training beenden“: alles Eingetragene und bei geöffneten Übungen auch die grauen Werte.',
+      'Graue Werte sind vom letzten Mal (bevorzugt aus diesem Training). Gespeichert wird bei „Training beenden“: alles Eingetragene und bei geöffneten Übungen auch die grauen Werte. Die Übung bekommt dann in der Trainingsliste einen grünen ✓.',
+      'Satzanzahl, Satzschema und Dropsätze ändern sich hier nur für diese Einheit. Beim Beenden fragt die App, ob sie ins Training übernommen werden.',
       ...(bw ? [] : ['Ist ein Satz schwerer als dein Max, hebt die App das Max automatisch an.']),
       chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
     if (m === 'single') return ['Du befindest dich auf der <b>Übungsseite</b> bei „Einzelne Übung erfassen“ (ohne Training).', li([
@@ -1052,7 +1073,7 @@ function helpContent() {
     if (m === 'plan') return ['Du befindest dich auf der <b>Übungsseite</b> in der Planung eines Trainings. Sie sieht aus wie im laufenden Training, die Werte sind aber gesperrt.', li([
       scheme, ...(py ? sets : ['Satzanzahl planen: „+ Satz hinzufügen“ hängt an, nach links wischen löscht.',
         ...(bw ? [] : ['„+ Drop“ plant einen Dropsatz nach diesem Satz, nach links wischen über die Drop-Zeile entfernt ihn.'])]),
-      'Satzanzahl, Satzschema und Dropsätze gelten nur für dieses Training.',
+      'Satzanzahl, Satzschema und Dropsätze gelten nur für dieses Training und werden sofort dauerhaft gespeichert.',
       'Die Werte trägst du ein, sobald das Training läuft.', chart, 'Zurück zum Training geht es mit ‹ oben links.'])];
     if (t) return ['Du befindest dich auf der <b>Übungsseite</b> einer Übung aus einem Supersatz. Sie zeigt nur die Übersicht, Sätze und Satzschema stellst du auf der Supersatz-Seite ein.', li([
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
@@ -1068,15 +1089,15 @@ function helpContent() {
   if (p[0] === 'tr' && p[1]) {
     const run = draft()?.trainingId === p[1];
     return ['Du befindest dich auf der <b>Trainingsseite</b>. Ein Training ist eine Sammlung von Übungen in fester Reihenfolge.', li([
-      run ? 'Das Training läuft: Übung antippen, Werte eintragen. Ein ✓ zeigt, welche Übungen gespeichert werden. „Training beenden“ speichert alles, „Abbrechen ohne Speichern“ verwirft es.'
-        : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier: Übung antippen → Satzanzahl, Satzschema und Dropsätze festlegen.',
+      run ? 'Das Training läuft: Übung antippen, Werte eintragen. Gespeichert werden nur Übungen mit grünem ✓ (eine Übung bekommt ihn, sobald sie Werte hat: eingetragene oder, nach dem Öffnen, die grauen vom letzten Mal). Ohne ✓ wird nichts gespeichert. „Training beenden“ speichert, „Abbrechen ohne Speichern“ verwirft alles.'
+        : '„Training starten“ beginnt eine Einheit. Ohne laufendes Training planst du hier dauerhaft: Übungen, Reihenfolge, Supersätze und je Übung Satzanzahl, Satzschema und Dropsätze.',
       'Jede Übung zeigt ihre Satzzahl, ggf. „Pyramide“.',
-      'Satzanzahl, Satzschema und Dropsätze gelten <b>nur für dieses Training</b>. Dieselbe Übung kann in einem anderen Training andere Sätze haben. Nach „Training beenden“ merkt sich das Training die zuletzt verwendete Satzanzahl und die Dropsätze.',
+      'Satzanzahl, Satzschema und Dropsätze gelten <b>nur für dieses Training</b>. Dieselbe Übung kann in einem anderen Training andere Sätze haben.',
       'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
       '„+ Übung hinzufügen“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
       'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
       '„Supersatz bilden“ verbindet Übungen, die du ohne Pause im Wechsel machst (farbiger Kasten, Antippen öffnet die Supersatz-Seite, Wischen → „Trennen“).',
-      ...(run ? ['Änderungen an der Liste gelten im laufenden Training nur für diese Einheit. Neu hinzugefügte Übungen bleiben im Training.'] : [])])];
+      ...(run ? ['Im laufenden Training gelten alle Änderungen (Übungen, Reihenfolge, Supersätze, Satzanzahl, Satzschema, Dropsätze) nur für diese Einheit. Nach „Training beenden“ fragt die App, ob das Training so übernommen werden soll.'] : [])])];
   }
   return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
     '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training hinzufügen“ legt ein neues an.',
@@ -1093,6 +1114,65 @@ function viewHelp() {
     <p>${intro}</p>${body}
     <h4>Begriffe</h4>${HELP_TERMS}
     <p class="muted sheet-note">${HELP_TOP}</p>
+  </div>`;
+}
+// ---------- Nach dem Training: geänderten Aufbau ins Training übernehmen?
+// Vergleicht die Einheit mit dem Training; null = nichts geändert
+function structDiff(t, d) {
+  const ids = sessionExIds(t, d), old = t.exercises.filter(id => exById(id));
+  const nm = id => esc(exById(id)?.name || '');
+  const lines = [], sets = {}, drops = {}, base = { sets: {}, drops: {} };
+  const added = ids.filter(x => !old.includes(x)), removed = old.filter(x => !ids.includes(x));
+  if (added.length) lines.push(`Neu: ${added.map(nm).join(', ')}`);
+  if (removed.length) lines.push(`Entfernt: ${removed.map(nm).join(', ')}`);
+  if (ids.filter(x => old.includes(x)).join() !== old.filter(x => ids.includes(x)).join()) lines.push('Reihenfolge geändert');
+  const trim = a => { const b = a.slice(); while (b.length && !b[b.length - 1]) b.pop(); return b.join('/'); };
+  for (const id of ids) {
+    const e = d.ex[id], ex = exById(id); if (!e?.sets?.length) continue;
+    const isNew = added.includes(id), b = newEntry(ex, t.id), cnt = dropCounts(e);
+    if (isNew) { sets[id] = e.sets.length; if (ex.type === 'weight' && cnt.some(Boolean)) drops[id] = cnt; continue; }
+    if (e.sets.length !== b.sets.length) {
+      sets[id] = e.sets.length; base.sets[id] = b.sets.length;
+      lines.push(`${nm(id)}: ${b.sets.length} → ${e.sets.length} ${e.sets.length === 1 ? 'Satz' : 'Sätze'}`);
+    }
+    if (ex.type === 'weight' && trim(cnt) !== trim(dropCounts(b))) {
+      drops[id] = cnt; base.drops[id] = dropCounts(b);
+      lines.push(`${nm(id)}: Dropsätze geändert`);
+    }
+  }
+  const groups = d.groups || t.groups || [], pyr = d.pyr || t.pyr || {};
+  const gKey = g => g.ex.slice().sort().join('+');
+  const gNew = groups.map(gKey), gOld = (t.groups || []).map(gKey);
+  const gName = k => k.split('+').filter(x => exById(x)).map(nm).join(' + ');
+  const onlyNew = gNew.filter(k => !gOld.includes(k));
+  gOld.filter(k => !gNew.includes(k)).forEach(k => {
+    const o = k.split('+'), sub = onlyNew.find(n => n.split('+').every(x => o.includes(x))); // Supersatz verkleinert
+    if (sub) { onlyNew.splice(onlyNew.indexOf(sub), 1); lines.push(`Aus Supersatz genommen: ${gName(o.filter(x => !sub.split('+').includes(x)).join('+'))}`); }
+    else lines.push(`Supersatz getrennt: ${gName(k)}`);
+  });
+  onlyNew.forEach(k => lines.push(`Neuer Supersatz: ${gName(k)}`));
+  ids.forEach(id => { if (!!pyr[id] !== !!t.pyr?.[id]) lines.push(`${nm(id)}: ${pyr[id] ? 'Pyramide' : 'Normal statt Pyramide'}`); });
+  if (!lines.length) return null;
+  return { trId: t.id, ids, sets, drops, groups: structuredClone(groups), pyr: structuredClone(pyr), lines, base };
+}
+// „Nur für dieses Mal“ soll ehrlich sein: Satzanzahl und Drops vom Start festhalten,
+// sonst käme beim nächsten Mal über „wie beim letzten Mal“ doch die geänderte Zahl
+function pinPlan(t, a) {
+  let ch = false;
+  t.sets ||= {}; t.drops ||= {};
+  for (const [id, n] of Object.entries(a.base.sets)) if (!(t.sets[id] > 0)) { t.sets[id] = n; ch = true; }
+  for (const [id, cnt] of Object.entries(a.base.drops)) if (!t.drops[id]) { t.drops[id] = cnt; ch = true; }
+  if (ch) saveTrainings();
+}
+function viewAdopt() {
+  const a = ui.adopt, t = trById(a.trId);
+  return `<div class="backdrop"></div>
+  <div class="sheet" role="dialog" aria-label="Training anpassen">
+    <div class="sheet-head"><h3>Training anpassen?</h3></div>
+    <p class="muted">In dieser Einheit hast du den Aufbau von „${esc(t?.name || '')}“ geändert:</p>
+    <ul class="adopt-list">${a.lines.map(l => `<li>${l}</li>`).join('')}</ul>
+    <button class="btn primary" data-act="adoptYes">Ins Training übernehmen</button>
+    <button class="btn" data-act="adoptNo">Nur für dieses Mal</button>
   </div>`;
 }
 // ---------- Nach dem Training: in OneDrive speichern?
@@ -1154,13 +1234,14 @@ function saveOrder(trId, ids) {
   // Supersatz-Einträge („g:<id>“) in ihre Übungen auflösen
   if (ids.some(x => x.startsWith('g:'))) {
     const sess = sessionExIds(t, draft());
-    ids = ids.flatMap(x => { const g = x.startsWith('g:') && (t.groups || []).find(gr => `g:${gr.id}` === x); return g ? sess.filter(id => g.ex.includes(id)) : [x]; });
+    ids = ids.flatMap(x => { const g = x.startsWith('g:') && trGroups(t).find(gr => `g:${gr.id}` === x); return g ? sess.filter(id => g.ex.includes(id)) : [x]; });
   }
+  const d = draft();
+  // im laufenden Training nur für diese Einheit (Übernahme ins Training wird beim Beenden gefragt)
+  if (d && d.trainingId === trId) { d.order = ids; saveDraft(d); return; }
   const perm = ids.filter(x => t.exercises.includes(x));
   t.exercises = [...perm, ...t.exercises.filter(x => !perm.includes(x))];
   saveTrainings();
-  const d = draft();
-  if (d && d.trainingId === trId) { d.order = ids; saveDraft(d); }
 }
 function viewTraining(id) {
   const t = trById(id);
@@ -1172,7 +1253,7 @@ function viewTraining(id) {
   const isDone = exId => running && entrySaves(exById(exId), d.ex[exId]);
   const rows = trBlocks(t, ids).map(b => {
     const nSets = exId => running && d.ex[exId] ? d.ex[exId].sets.length : defaultSetCount(exById(exId), id);
-    const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + `<small class="tag">${nSets(exId)} ${nSets(exId) === 1 ? 'Satz' : 'Sätze'}</small>` + (t.pyr?.[exId] ? '<small class="tag">Pyramide</small>' : '')
+    const right = exId => (running && !t.exercises.includes(exId) ? '<small class="tag">neu</small>' : '') + `<small class="tag">${nSets(exId)} ${nSets(exId) === 1 ? 'Satz' : 'Sätze'}</small>` + (trPyr(t)[exId] ? '<small class="tag">Pyramide</small>' : '')
       + (isDone(exId) ? '<span class="check" title="bearbeitet">✓</span>' : '');
     if (b.group) { // Supersatz: normale Zeilen in einem leicht farbigen Kasten, Antippen öffnet die Rundenansicht
       const g = b.group;
@@ -1214,7 +1295,7 @@ function viewTraining(id) {
 const autoGrow = ta => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight + 2}px`; };
 // Supersatz einer Übung (nur wenn mindestens 2 seiner Übungen in dieser Einheit vorkommen)
 function groupOf(t, exId, ids) {
-  const g = (t.groups || []).find(gr => gr.ex.includes(exId));
+  const g = trGroups(t).find(gr => gr.ex.includes(exId));
   return g && ids.filter(x => g.ex.includes(x)).length > 1 ? g : null;
 }
 // Liste in Blöcke teilen: einzelne Übungen und Supersätze (an der Stelle ihrer ersten Übung)
@@ -1245,7 +1326,7 @@ function viewGroupPick() {
 // ---------- Supersatz: alle Übungen der Gruppe nach Runden
 function viewGroup(trId, gid) {
   const t = trById(trId);
-  const g = t?.groups?.find(x => x.id === gid);
+  const g = t && trGroups(t).find(x => x.id === gid);
   if (!g) return notFound();
   const d = draft();
   const running = d && d.trainingId === trId;
@@ -1263,8 +1344,8 @@ function viewGroup(trId, gid) {
   // ohne laufendes Training: gleiche Ansicht, Runden planbar, Werte gesperrt
   cur = { mode: running ? 'training' : 'plan', trId, items, order: ids };
   // Satzschema gilt für den ganzen Supersatz (ein Schalter); Stufen je Übung
-  const pyr = ids.some(x => t.pyr?.[x]);
-  if (pyr && ids.some(x => !t.pyr[x])) { ids.forEach(x => { t.pyr[x] ||= {}; }); saveTrainings(); }
+  const pyr = ids.some(x => trPyr(t)[x]);
+  if (pyr && ids.some(x => !trPyr(t)[x])) editStruct(t, s => ids.forEach(x => { s.pyr[x] ||= {}; }));
   return `${header('Supersatz', { back: `#/tr/${trId}` })}
   <main class="exercise editing">
     <p class="grp-names">${ids.map(x => esc(exById(x).name)).join(' <span class="muted">+</span> ')}</p>
@@ -1745,7 +1826,7 @@ const ACTIONS = {
     const now = new Date(), date = iso(now), time = hhmm(now);
     const ops = [], errs = [], maxes = [];
     const trName = t?.name || 'Training';
-    let rowOps = 0, setsChanged = false;
+    let rowOps = 0;
     for (const [exId, entry] of Object.entries(d.ex)) {
       const ex = exById(exId); if (!ex) continue;
       if ((d.removed || []).includes(exId)) continue;
@@ -1753,26 +1834,34 @@ const ACTIONS = {
       errs.push(...errors);
       if (rows.length) { ops.push({ t: 'rows', id: exId, rows }); rowOps++; }
       if (newMax != null) maxes.push(`${ex.name} ${fmtNum(newMax)} kg`);
-      // Satzanzahl für dieses Training merken
-      if (t && entry.sets.length > 0 && t.sets[exId] !== entry.sets.length) { t.sets[exId] = entry.sets.length; setsChanged = true; }
-      if (t && entry.sets.length > 0 && rememberDrops(t, ex, entry)) setsChanged = true; // Drop-Plan für das nächste Mal
     }
     if (errs.length) { alert('Bitte prüfen:\n\n' + errs.join('\n')); return; }
-    if (setsChanged) saveTrainings();
-    // neu hinzugefügte Übungen bleiben im Training (entfernen geht jederzeit per Wischen)
-    const added = d.added.filter(x => t && !t.exercises.includes(x) && exById(x));
-    if (added.length) {
-      t.exercises.push(...added);
-      // an der Stelle einsortieren, an die sie im Training geschoben wurden
-      if (d.order) { const pos = id => { const k = d.order.indexOf(id); return k < 0 ? 1e9 : k; }; t.exercises.sort((a, b) => pos(a) - pos(b)); }
-      saveTrainings();
-    }
+    // Aufbau der Einheit mit dem Training vergleichen (vor dem Speichern, „letztes Mal“ ist noch das vorige Training)
+    const adopt = t ? structDiff(t, d) : null;
+    if (adopt) pinPlan(t, adopt);
     localStorage.removeItem(LS.draft);
     if (ops.length) commitOps(ops);
     toast(maxes.length ? `Neues Max: ${maxes.join(', ')}` : rowOps ? 'Training gespeichert' : 'Training beendet');
-    ui.exportPrompt = !!localStorage.getItem(LS.dirty);
+    ui.adopt = adopt;
+    ui.exportPrompt = !adopt && !!localStorage.getItem(LS.dirty);
     go('#/');
   },
+  // Nach dem Beenden: geänderten Aufbau ins Training übernehmen oder nur für dieses Mal
+  adoptYes() {
+    const a = ui.adopt, t = a && trById(a.trId);
+    if (t) {
+      t.exercises = a.ids.slice();
+      for (const [id, n] of Object.entries(a.sets)) t.sets[id] = n;
+      t.drops ||= {};
+      for (const [id, cnt] of Object.entries(a.drops)) t.drops[id] = cnt;
+      t.groups = a.groups.map(g => ({ ...g, ex: g.ex.filter(x => a.ids.includes(x)) })).filter(g => g.ex.length > 1);
+      t.pyr = Object.fromEntries(Object.entries(a.pyr).filter(([id]) => a.ids.includes(id)));
+      saveTrainings();
+      toast(`„${t.name}“ angepasst`);
+    }
+    ui.adopt = null; ui.exportPrompt = !!localStorage.getItem(LS.dirty); render();
+  },
+  adoptNo() { ui.adopt = null; ui.exportPrompt = !!localStorage.getItem(LS.dirty); render(); },
   // Übung hinzufügen (unten) bzw. an einer Stelle einfügen – mit und ohne laufendes Training
   openPicker(el) { ui.picker = { trId: route().parts[1], pos: +el.dataset.pos }; ui.pickSearch = ''; render(); },
   closePicker() { ui.picker = false; render(); },
@@ -1822,17 +1911,14 @@ const ACTIONS = {
   // Satzschema der Übung im Training: normal oder Pyramide
   scheme(el) {
     const t = trById(cur.trId); if (!t) return;
-    t.pyr ||= {};
-    if (el.dataset.v === 'p') t.pyr[cur.ex.id] ||= {};
-    else delete t.pyr[cur.ex.id];
-    saveTrainings(); render();
+    editStruct(t, s => { if (el.dataset.v === 'p') s.pyr[cur.ex.id] ||= {}; else delete s.pyr[cur.ex.id]; });
+    render();
   },
   // Supersatz: ein Schalter für alle Übungen der Gruppe
   grpScheme(el) {
     const t = trById(cur.trId); if (!t) return;
-    t.pyr ||= {};
-    for (const c of curItems()) { if (el.dataset.v === 'p') t.pyr[c.ex.id] ||= {}; else delete t.pyr[c.ex.id]; }
-    saveTrainings(); render();
+    editStruct(t, s => { for (const c of curItems()) { if (el.dataset.v === 'p') s.pyr[c.ex.id] ||= {}; else delete s.pyr[c.ex.id]; } });
+    render();
   },
   // Pyramide: Spitze ±1 Wdh. = ±2 Sätze bzw. Runden (bei allen Übungen); Drops bleiben am letzten Satz
   pyrSets(el) {
@@ -1849,7 +1935,7 @@ const ACTIONS = {
     const ids = sessionExIds(t, draft());
     const sel = ids.filter(id => g.sel.includes(id));
     if (sel.length < 2) return alert('Bitte mindestens zwei Übungen auswählen.');
-    (t.groups ||= []).push({ id: uid(), ex: sel });
+    editStruct(t, s => s.groups.push({ id: uid(), ex: sel }));
     // Übungen der Gruppe direkt hintereinander einsortieren (an der Stelle der ersten)
     const rest = ids.filter(id => !sel.includes(id));
     rest.splice(ids.slice(0, ids.indexOf(sel[0])).filter(id => !sel.includes(id)).length, 0, ...sel);
@@ -1918,8 +2004,8 @@ const ACTIONS = {
     else if (kind === 'trex') removeFromTraining(w.closest('[data-sortable]').dataset.sortable, id);
     else if (kind === 'grp') {
       const t = trById(w.closest('[data-sortable]').dataset.sortable);
-      t.groups = (t.groups || []).filter(g => `g:${g.id}` !== id);
-      saveTrainings(); toast('Supersatz getrennt'); render();
+      editStruct(t, s => { s.groups = s.groups.filter(g => `g:${g.id}` !== id); });
+      toast('Supersatz getrennt'); render();
     }
     else if (kind === 'drop') {
       const c = cx(w), s = c.entry.sets[+w.dataset.i];
@@ -1928,6 +2014,7 @@ const ACTIONS = {
     }
     else if (kind === 'set') {
       const c = cx(w);
+      if (c.entry.sets.length <= 1 && cur.items) { leaveGroup(c.ex); return; } // Supersatz: Übung aus dem Supersatz nehmen
       if (c.entry.sets.length <= 1) { toast('Mindestens ein Satz bleibt'); return; }
       c.entry.sets.splice(+w.dataset.i, 1); persistEntry(); rerenderSets(); refreshMaxUI();
     }
@@ -2003,7 +2090,12 @@ function deleteExercise(ex) {
   }
   if (changed) saveTrainings();
   const d = draft();
-  if (d) { d.added = d.added.filter(x => x !== ex.id); delete d.ex[ex.id]; saveDraft(d); }
+  if (d) {
+    d.added = d.added.filter(x => x !== ex.id); delete d.ex[ex.id];
+    if (d.groups) dropFromGroups(d, ex.id);
+    if (d.pyr) delete d.pyr[ex.id];
+    saveDraft(d);
+  }
   toast('Übung gelöscht');
   return true;
 }
@@ -2021,6 +2113,17 @@ function dropFromGroups(t, exId) {
   const before = JSON.stringify(t.groups || []);
   t.groups = (t.groups || []).map(g => ({ ...g, ex: g.ex.filter(x => x !== exId) })).filter(g => g.ex.length > 1);
   return JSON.stringify(t.groups) !== before;
+}
+// Supersatz-Seite: letzter Satz einer Übung gelöscht → Übung aus dem Supersatz nehmen (sie bleibt einzeln im Training).
+// Im laufenden Training nur für diese Einheit; ihre Eingabe wird verworfen (kein ✓, wird nicht gespeichert).
+function leaveGroup(ex) {
+  const t = trById(cur.trId), gid = route().parts[3]; if (!t) return;
+  editStruct(t, s => { s.groups = s.groups.map(g => g.id === gid ? { ...g, ex: g.ex.filter(x => x !== ex.id) } : g).filter(g => g.ex.length > 1); });
+  const d = draft();
+  if (d && d.trainingId === t.id) { delete d.ex[ex.id]; saveDraft(d); }
+  toast(`„${ex.name}“ aus dem Supersatz genommen`);
+  const g = trGroups(t).find(x => x.id === gid);
+  if (g && groupOf(t, g.ex[0], sessionExIds(t, draft()))) render(); else go(`#/tr/${t.id}`);
 }
 // Übung aus einem Training nehmen (die Übung selbst bleibt). Im laufenden Training nur für diese Einheit.
 function removeFromTraining(trId, exId) {
