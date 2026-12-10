@@ -358,6 +358,48 @@ body.viewer-open { overflow: hidden; }
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
   font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.15); white-space: nowrap;
 }
+/* Zeitraum-Schieberegler (wie im Tourenbuch) */
+.range-slider { margin: 4px 0 8px; }
+.filter-label { font-size: 12px; color: var(--muted); margin: 4px 0 5px; }
+.range-slider .filter-label b { color: var(--text); font-weight: 600; }
+.range-slider input[type=range] { width: 100%; margin: 6px 0 0; accent-color: var(--accent); height: 28px; }
+.range-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+/* Zeitleiste links an langen Listen (Griff zum Ziehen), wie im Tourenbuch */
+.tl {
+  position: fixed; z-index: 4; width: 34px; left: max(0px, calc(50vw - 320px - 40px));
+  -webkit-user-select: none; user-select: none; touch-action: pan-y; display: none; cursor: pointer;
+}
+.tl.in-sheet { z-index: 22; }
+.tl.visible { display: block; }
+@media (max-width: 720px) { [data-tl].with-tl { padding-left: 26px; } }
+.tl-track { position: absolute; top: 0; bottom: 0; left: 8px; width: 3px; border-radius: 2px; background: var(--line); }
+.tl.active .tl-track { background: var(--accent-soft); }
+.tl-years { position: absolute; top: 0; bottom: 0; left: 15px; pointer-events: none; }
+.tl-years span {
+  position: absolute; left: 0; transform: translateY(-50%) rotate(-90deg); transform-origin: left center;
+  font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 6px; white-space: nowrap;
+}
+.tl.alpha .tl-years span { transform: translateY(-50%); }
+.tl.active .tl-years { opacity: 0; }
+.tl-thumb {
+  position: absolute; left: 1px; width: 18px; height: 44px; transform: translateY(-50%); border-radius: 9px;
+  background: var(--surface); border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(0,0,0,.18);
+  touch-action: none; cursor: grab; transition: background .15s, border-color .15s;
+}
+.tl-thumb::before, .tl-thumb::after { content: ''; position: absolute; left: 5px; right: 5px; height: 2px; border-radius: 1px; background: var(--muted); top: 17px; }
+.tl-thumb::after { top: 23px; }
+.tl.active .tl-thumb { background: var(--accent); border-color: var(--accent); cursor: grabbing; }
+.tl.active .tl-thumb::before, .tl.active .tl-thumb::after { background: var(--accent-text); }
+.tl-bubble {
+  position: fixed; left: 50%; z-index: 23; transform: translate(-50%, -50%); pointer-events: none; text-align: center;
+  display: flex; flex-direction: column; gap: 2px; padding: 10px 18px; border-radius: 14px; max-width: 80vw;
+  background: var(--accent); color: var(--accent-text); box-shadow: 0 6px 24px rgba(0,0,0,.25);
+}
+.tl-bubble[hidden] { display: none; }
+.tl-bubble b { font-size: 20px; }
+.tl-bubble b.tl-letter { font-size: 40px; line-height: 1.1; }
+.tl-bubble span { font-size: 13px; opacity: .92; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.swipe.tl-hit .row, .row.tl-hit { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tip-date { color: var(--muted); margin-bottom: 3px; display: flex; align-items: center; gap: 8px; }
 .tip.tappable { pointer-events: auto; cursor: pointer; }
 .tip .chev { margin-left: auto; font-size: 18px; line-height: 1; color: var(--accent); }

@@ -580,9 +580,9 @@ function viewFeedbackList() {
   return `${header('Feedback', { back: ui.fbFrom?.hash || '#/', fb: false })}
   <main>
     <a class="btn add" href="#/fb/new">+ Feedback</a>
-    <div class="list fb-list">
+    <div class="list fb-list" data-tl="date">
       ${list.map(f => swipeWrap(`<a class="row fb-row" href="#/fb/${f.id}"><span class="row-name fb-text"><b>${esc(f.title)}</b>
-        <small class="muted">${fmtDate(toTs(f.date, f.time))}, ${esc(f.time)} · ${esc(f.page)}</small></span><span class="chev">›</span></a>`, 'fb', `data-id="${f.id}"`)).join('')
+        <small class="muted">${fmtDate(toTs(f.date, f.time))}, ${esc(f.time)} · ${esc(f.page)}</small></span><span class="chev">›</span></a>`, 'fb', `data-id="${f.id}" data-tl-key="${esc(f.date || '')}" data-tl-title="${esc(f.title)}"`)).join('')
         || '<p class="empty">Noch kein Feedback.</p>'}
     </div>
   </main>`;
@@ -949,6 +949,139 @@ const entryChanged = (ex, entry) => { if (!entry) return false; const r = entryR
 const entrySaves = (ex, entry) => !!entry && entryRows(ex, entry, '', '', '', true).rows.some(r => r.set !== 'Max');
 
 // =====================================================================
+// Zeitleiste links an langen Listen (für Linkshänder, wie im Tourenbuch):
+// Liste mit data-tl="date" (Zeilen mit data-tl-key = ISO-Datum) oder data-tl="alpha" (data-tl-key = Name)
+// bekommt ab 8 Zeilen die Leiste. Griff ziehen springt durch die Liste, Monat/Datum bzw. Anfangsbuchstabe
+// erscheint groß in der Bildschirmmitte. Antippen der Leiste springt direkt. Listen in einem Fenster
+// (z. B. „+ Übung“) scrollen im Fenster, alle anderen mit der Seite.
+// =====================================================================
+const TL_MIN = 8;
+let tlState = null, tlList = null;
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const tlRows = list => list ? [...list.children].filter(x => x.dataset.tlKey !== undefined) : [];
+const tlMark = (list, key) => list.dataset.tl === 'date' ? (key || '').slice(0, 4) : (key || '?').trim().charAt(0).toUpperCase();
+const tlScroller = list => list.matches('.sheet-list') ? list : list.closest('.sheet-list');
+// sichtbarer Bereich der Liste: im Fenster dessen Rand, sonst unter der Kopfzeile
+function tlBounds(list) {
+  const sc = tlScroller(list);
+  if (sc) { const r = sc.getBoundingClientRect(); return { top: r.top + 4, bottom: r.bottom - 4 }; }
+  return { top: ($('header.top')?.getBoundingClientRect().bottom || 60) + 8, bottom: innerHeight - 16 };
+}
+function ensureTimeline() {
+  if (!$('#tl')) document.body.insertAdjacentHTML('beforeend', `<div class="tl" id="tl" aria-hidden="true">
+    <div class="tl-track"></div><div class="tl-years"></div><div class="tl-thumb"></div>
+  </div><div class="tl-bubble" id="tlBubble" hidden></div>`);
+  return $('#tl');
+}
+// Welche lange Liste steht gerade am meisten im Bild? Ist ein Fenster offen, nur Listen darin
+function activeTlList() {
+  const inSheet = !!$('.sheet');
+  let best = null, bestH = 140;
+  for (const l of $$(inSheet ? '.sheet [data-tl]' : '[data-tl]')) {
+    if (tlRows(l).length < TL_MIN) continue;
+    const r = l.getBoundingClientRect(), b = tlBounds(l);
+    const h = Math.min(b.bottom, r.bottom) - Math.max(b.top, r.top);
+    if (h > bestH) { best = l; bestH = h; }
+  }
+  return best;
+}
+function updateTimeline() {
+  const tl = ensureTimeline();
+  $$('[data-tl]').forEach(l => l.classList.toggle('with-tl', tlRows(l).length >= TL_MIN));
+  if (tlState?.active) return;
+  const list = activeTlList();
+  tl.classList.toggle('visible', !!list);
+  if (!list) { tlList = null; return; }
+  tl.classList.toggle('in-sheet', !!tlScroller(list));
+  if (list !== tlList || list.dataset.tlSig !== String(tlRows(list).length)) {
+    tlList = list;
+    list.dataset.tlSig = String(tlRows(list).length);
+    // Marken: Jahre bzw. Anfangsbuchstaben an der Stelle ihrer ersten Zeile
+    const rows = tlRows(list), n = rows.length, seen = new Set(), marks = [];
+    rows.forEach((row, i) => {
+      const k = tlMark(list, row.dataset.tlKey);
+      if (k && !seen.has(k)) { seen.add(k); marks.push({ k, f: n > 1 ? i / (n - 1) : 0 }); }
+    });
+    let last = -1;
+    $('.tl-years', tl).innerHTML = marks.filter(m => { if (m.f - last < 0.06) return false; last = m.f; return true; })
+      .map(m => `<span style="top:${(m.f * 100).toFixed(1)}%">${esc(m.k)}</span>`).join('');
+    tl.classList.toggle('alpha', list.dataset.tl === 'alpha');
+  }
+  const r = list.getBoundingClientRect(), b = tlBounds(list);
+  const top = Math.max(b.top, r.top), bottom = Math.min(b.bottom, r.bottom);
+  tl.style.top = `${top}px`;
+  tl.style.bottom = `${innerHeight - bottom}px`;
+  // Griff an die Zeile in der Mitte des sichtbaren Bereichs
+  const rows = tlRows(list), mid = (b.top + b.bottom) / 2;
+  let i = rows.findIndex(row => row.getBoundingClientRect().bottom >= mid);
+  if (i < 0) i = rows.length - 1;
+  setThumb(rows.length > 1 ? i / (rows.length - 1) : 0);
+}
+function setThumb(f) { const th = $('#tl .tl-thumb'); if (th) th.style.top = `${(f * 100).toFixed(2)}%`; }
+document.addEventListener('scroll', () => { if (!tlState?.active) updateTimeline(); }, { passive: true, capture: true });
+window.addEventListener('resize', () => updateTimeline());
+
+function timelinePick(y) {
+  const tl = $('#tl'), list = tlList, rows = tlRows(list);
+  if (!rows.length) return;
+  const r = $('.tl-track', tl).getBoundingClientRect();
+  if (!(r.height > 0)) return;
+  const f = Math.min(1, Math.max(0, (y - r.top) / r.height));
+  const i = Math.round(f * (rows.length - 1)), row = rows[i];
+  if (!row) return;
+  setThumb(rows.length > 1 ? i / (rows.length - 1) : 0);
+  if (tlState && tlState.i !== i) {
+    tlState.i = i;
+    $$('.tl-hit').forEach(x => x.classList.remove('tl-hit'));
+    row.classList.add('tl-hit');
+    const rr = row.getBoundingClientRect(), b = tlBounds(list), sc = tlScroller(list);
+    const dy = rr.top - (b.top + b.bottom) / 2 + rr.height / 2;
+    if (sc) sc.scrollTop += dy; else window.scrollTo(0, window.scrollY + dy);
+  }
+  const key = row.dataset.tlKey, title = esc(row.dataset.tlTitle || '');
+  const bb = $('#tlBubble');
+  if (list.dataset.tl === 'date' && key) {
+    const d = new Date(toTs(key));
+    bb.innerHTML = `<b>${MONTHS[d.getMonth()]} ${d.getFullYear()}</b><span>${fmtDate(d.getTime())}${title ? ` · ${title}` : ''}</span>`;
+  } else bb.innerHTML = `<b class="tl-letter">${esc(tlMark(list, key))}</b><span>${title}</span>`;
+  bb.style.top = `${Math.min(innerHeight - 60, Math.max(90, y))}px`;
+  bb.hidden = false;
+}
+const tlClear = ms => setTimeout(() => {
+  if (tlState) return;
+  const bb = $('#tlBubble'); if (bb) bb.hidden = true;
+  $$('.tl-hit').forEach(x => x.classList.remove('tl-hit'));
+}, ms);
+// Griff anfassen: sofort aktiv
+document.addEventListener('pointerdown', ev => {
+  const th = ev.target.closest?.('#tl.visible .tl-thumb'); if (!th || !tlList) return;
+  ev.preventDefault();
+  tlState = { id: ev.pointerId, active: true, i: -1 };
+  try { th.setPointerCapture(ev.pointerId); } catch {}
+  $('#tl').classList.add('active');
+  timelinePick(ev.clientY);
+});
+document.addEventListener('pointermove', ev => { if (tlState?.active && ev.pointerId === tlState.id) timelinePick(ev.clientY); });
+const tlEnd = ev => {
+  if (!tlState || ev.pointerId !== tlState.id) return;
+  tlState = null;
+  $('#tl')?.classList.remove('active');
+  $('#tlBubble').hidden = true;
+  tlClear(700);
+  updateTimeline();
+};
+document.addEventListener('pointerup', tlEnd);
+document.addEventListener('pointercancel', tlEnd);
+// Antippen der Leiste: direkt an diese Stelle springen
+document.addEventListener('click', ev => {
+  if (!ev.target.closest?.('#tl.visible') || ev.target.closest('.tl-thumb') || !tlList) return;
+  tlState = { id: -1, active: false, i: -1 };
+  timelinePick(ev.clientY);
+  tlState = null;
+  tlClear(900);
+});
+
+// =====================================================================
 // Routing & Rendering
 // =====================================================================
 function route() {
@@ -978,6 +1111,7 @@ function render() {
   app.innerHTML = html + (ui.picker ? viewPicker() : '') + (ui.grpPick ? viewGroupPick() : '') + (ui.newEx ? viewNewEx() : '') + (ui.sync ? viewSync() : '') + (ui.help ? viewHelp() : '') + (ui.hist ? viewHist() : '') + (ui.adopt ? viewAdopt() : ui.strava ? viewStrava() : ui.exportPrompt ? viewExportPrompt() : '');
   loadPhotos(app);
   if (ui.help) afterRender.push(showVersion);
+  afterRender.push(() => { tlList = null; updateTimeline(); });
   afterRender.forEach(fn => fn());
 }
 
@@ -1015,7 +1149,8 @@ function viewSync() {
 // ---------- Hilfe („!“ oben rechts): erklärt kurz die aktuelle Seite. Bei jeder Änderung an der App mitpflegen!
 const DROP_HELP = '„+ Drop“ hängt einen Dropsatz an: jeder Drop halbiert das Gewicht davor, also 1. Drop die Hälfte des Satzes, 2. Drop die Hälfte des 1. Drops. −/+ ändert das Gewicht um 2,5 kg, die Wiederholungen sind immer die des Satzes. Nach links wischen über die Drop-Zeile löscht ihn.';
 // Begriffe: stehen in jedem Helpcenter-Fenster unten
-const HIST_HELP = '<b>Korrigieren:</b> Einen Punkt im Graph antippen, dann das Fenster mit › antippen. Es öffnet die Sätze dieses Tages (Gewicht, Wiederholungen, Drops; Wischen löscht einen Satz, alle weg = Eintrag löschen), „Speichern“ übernimmt. Ein automatisch gesetztes Max wird dabei neu berechnet.';
+const TL_HELP = 'Lange Listen (ab 8 Einträgen) haben links eine <b>Zeitleiste</b>: Griff anfassen und ziehen springt schnell durch die Liste (Anfangsbuchstabe bzw. Monat und Datum groß in der Mitte), Antippen der Leiste springt direkt an die Stelle.';
+const HIST_HELP ='<b>Korrigieren:</b> Einen Punkt im Graph antippen, dann das Fenster mit › antippen. Es öffnet die Sätze dieses Tages (Gewicht, Wiederholungen, Drops; Wischen löscht einen Satz, alle weg = Eintrag löschen), „Speichern“ übernimmt. Ein automatisch gesetztes Max wird dabei neu berechnet.';
 const HELP_TERMS = `<ul class="help-terms">
   <li><b>Supersatz:</b> zwei oder mehr Übungen ohne Pause im Wechsel. Eine Runde = je ein Satz jeder Übung, erst danach kommt die Pause.</li>
   <li><b>Pyramide:</b> die Wiederholungen steigen Satz für Satz um 1 bis zur Spitze und fallen dann wieder (z. B. 1, 2, 3, 2, 1). Das Gewicht bleibt gleich.</li>
@@ -1031,6 +1166,7 @@ function helpContent() {
     '„Speichern“ übernimmt den Eintrag, „Feedback löschen“ entfernt ihn.'])];
   if (p[0] === 'fb') return ['Du befindest dich auf der <b>Feedback-Seite</b>. Hier sammelst du Ideen und Fehler zur App.', li([
     '„+ Feedback“ legt einen neuen Eintrag an. Die App merkt sich, von welcher Seite du kamst.',
+    TL_HELP,
     'Antippen öffnet einen Eintrag zum Bearbeiten.',
     'Nach links wischen → „Löschen“ (z. B. wenn erledigt).',
     'Beim Sichern landen die Einträge im Blatt „Feedback“ der Excel.'])];
@@ -1094,7 +1230,7 @@ function helpContent() {
     return ['Du befindest dich auf der <b>Übungsseite</b>. Sie zeigt die Übersicht einer Übung.', li([
       'Doppeltipp auf den Namen benennt die Übung um.',
       `Highlights: ${bw ? 'meiste Wiederholungen' : 'Max-Gewicht, schwerster Satz'} und Anzahl Trainings.`,
-      `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training und Zeitraum. Antippen zeigt die Werte eines Tages.`,
+      `Graph: Umschalter oben wechselt ${bw ? 'Max. Wiederholungen | Summe' : 'Gewichtsverlauf | Gesamtgewicht'}, darunter Auswahl nach Training. Der Schieberegler „Zeitraum“ wählt zwischen dem letzten Monat (rechts) und allem (ganz links). Antippen zeigt die Werte eines Tages.`,
       HIST_HELP,
       'Fotos & Videos: „Aufnehmen“ oder „Hochladen“, Antippen öffnet die Vollbild-Ansicht (★ macht ein Foto zum Übungsbild).',
       '„Einzeln erfassen“ ganz unten trägt Werte ohne Training ein.'])];
@@ -1107,7 +1243,7 @@ function helpContent() {
       'Jede Übung zeigt ihre Satzzahl, ggf. „Pyramide“.',
       'Satzanzahl, Satzschema und Dropsätze gelten <b>nur für dieses Training</b>. Dieselbe Übung kann in einem anderen Training andere Sätze haben.',
       'Doppeltipp auf den Namen benennt um, ✎ neben der Beschreibung ändert sie.',
-      '„+ Übung“ hängt unten eine an. Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
+      '„+ Übung“ hängt unten eine an (in der Auswahl links die Buchstaben-Leiste zum Springen). Lange drücken und ziehen verschiebt sie an die gewünschte Stelle.',
       'Nach links wischen → „Entfernen“ nimmt eine Übung aus dem Training.',
       '„Supersatz bilden“ verbindet Übungen, die du ohne Pause im Wechsel machst (farbiger Kasten, Antippen öffnet die Supersatz-Seite, Wischen → „Trennen“).',
       ...(run ? ['Im laufenden Training gelten alle Änderungen (Übungen, Reihenfolge, Supersätze, Satzanzahl, Satzschema, Dropsätze) nur für diese Einheit. Nach „Training beenden“ fragt die App, ob das Training so übernommen werden soll.', 'Danach zeigt die Karte „Für Strava“ das Training als Text (nur Übungen mit grünem ✓). „Kopieren“ und in Strava bei einer Aktivität „Krafttraining“ in die Beschreibung einfügen.'] : [])])];
@@ -1115,6 +1251,7 @@ function helpContent() {
   return ['Du befindest dich auf der <b>Startseite</b>. Von hier erreichst du alle Trainings und Übungen.', li([
     '<b>Trainings</b> sind Sammlungen von Übungen. Antippen öffnet ein Training, dort startest du es. „+ Training“ legt ein neues an.',
     '<b>Übungen</b> stehen alphabetisch darunter, mit Suche. Antippen zeigt Highlights, Graph und Fotos. „+ Übung“ fragt nach dem Typ (Gewicht oder Körpergewicht).',
+    TL_HELP,
     'Nach links wischen → „Löschen“ (bei Trainings bleiben die Übungen erhalten).',
     'Alle Daten liegen auf diesem Handy. Der runde Knopf oben rechts öffnet „Daten“: „Sichern“ speichert sie als Excel über das Teilen-Menü (Ort frei wählbar), „Laden“ holt sie zurück.',
     'Namen änderst du überall per Doppeltipp.'])];
@@ -1245,7 +1382,7 @@ function homeExList() {
   const q = ui.homeSearch.trim().toLowerCase();
   const list = sortByName(state.model.exercises).filter(e => e.name.toLowerCase().includes(q));
   if (!list.length) return `<p class="empty">${state.model.exercises.length ? 'Keine Übung gefunden.' : 'Noch keine Übungen.'}</p>`;
-  return list.map(ex => swipeWrap(exRow(ex, `#/ex/${ex.id}`), 'ex', `data-id="${ex.id}"`)).join('');
+  return list.map(ex => swipeWrap(exRow(ex, `#/ex/${ex.id}`), 'ex', `data-id="${ex.id}" data-tl-key="${esc(ex.name)}" data-tl-title="${esc(ex.name)}"`)).join('');
 }
 function viewHome() {
   const d = draft();
@@ -1264,7 +1401,7 @@ function viewHome() {
     <section>
       <h2>Übungen</h2>
       <input class="search" type="search" placeholder="Übung suchen…" data-bind="homeSearch" value="${esc(ui.homeSearch)}">
-      <div id="exlist">${homeExList()}</div>
+      <div id="exlist" data-tl="alpha">${homeExList()}</div>
       <button class="btn add" data-act="newEx">+ Übung</button>
     </section>
   </main>`;
@@ -1514,11 +1651,11 @@ function viewPicker() {
   <div class="sheet" role="dialog" aria-label="Übung hinzufügen">
     <div class="sheet-head"><h3>Übung hinzufügen</h3><button class="icon-btn" data-act="closePicker" aria-label="Schließen">✕</button></div>
     <input class="search" type="search" placeholder="Übung suchen…" data-bind="pickSearch" value="${esc(ui.pickSearch)}">
-    <div id="picklist" class="sheet-list">${pickList(pickCandidates())}</div>
+    <div id="picklist" class="sheet-list" data-tl="alpha">${pickList(pickCandidates())}</div>
     <button class="btn add" data-act="newEx">+ Neue Übung</button>
   </div>`;
 }
-const pickList = list => list.map(ex => `<button class="row" data-act="pick" data-id="${ex.id}">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span><span class="chev">+</span></button>`).join('')
+const pickList = list => list.map(ex => `<button class="row" data-act="pick" data-id="${ex.id}" data-tl-key="${esc(ex.name)}" data-tl-title="${esc(ex.name)}">${thumb(ex)}<span class="row-name">${esc(ex.name)}</span><span class="chev">+</span></button>`).join('')
   || '<p class="empty">Keine weiteren Übungen.</p>';
 
 // ---------- Neue Übung: nur der Typ wird einmalig abgefragt, der Name ist danach gleich zum Umbenennen offen
@@ -1637,9 +1774,10 @@ function viewExercise(exId, trId) {
     ${editable ? entryHTML(ex, entry, trId, mx) : highlightsHTML(ex, trId)}
     ${mode === 'single' ? '<div class="actions"><button class="btn primary" data-act="saveSingle">Speichern</button><button class="btn" data-act="cancelSingle">Abbrechen</button></div>' : ''}
     <section class="charts">
-      <div class="ranges time" role="group" aria-label="Zeitraum">
-        ${[['3m', '3 Monate'], ['6m', '6 Monate'], ['1y', '1 Jahr'], ['2y', '2 Jahre'], ['all', 'Gesamt']]
-          .map(([k, l]) => `<button class="chip ${ui.range === k ? 'on' : ''}" data-act="range" data-r="${k}">${l}</button>`).join('')}
+      <div class="range-slider">
+        <div class="filter-label">Zeitraum: <b id="rangeLbl">${rangeLabel()}</b></div>
+        <input type="range" min="0" max="${RANGE_STEPS.length - 1}" step="1" value="${Math.max(0, RANGE_STEPS.indexOf(ui.range))}" data-bind="rangeSlide" aria-label="Zeitraum">
+        <div class="range-ends"><span>Gesamt</span><span>1 Monat</span></div>
       </div>
       <div class="seg-switch" role="group" aria-label="Diagramm">
         ${['a', 'b'].map((k, i) => `<button class="${ui.chart === k ? 'on' : ''}" data-act="chartSwitch" data-c="${k}">${chartNames[i]}</button>`).join('')}
@@ -1788,9 +1926,18 @@ function rerenderSets() {
 // =====================================================================
 // Diagramme
 // =====================================================================
+// Schieberegler für den Zeitraum (wie im Tourenbuch): links „Gesamt“, rechts der letzte Monat (Werte in Monaten)
+const RANGE_STEPS = ['all', 60, 48, 36, 24, 18, 12, 9, 6, 3, 2, 1];
+function rangeLabel(r = ui.range) {
+  if (r === 'all' || !RANGE_STEPS.includes(r)) return 'Gesamt';
+  if (r === 1) return 'letzter Monat';
+  if (r < 12) return `letzte ${r} Monate`;
+  if (r === 12) return 'letztes Jahr';
+  return `letzte ${String(r / 12).replace('.', ',')} Jahre`;
+}
 function rangeFrom(ex, allPts) {
   const now = Date.now();
-  const months = { '3m': 3, '6m': 6, '1y': 12, '2y': 24 }[ui.range];
+  const months = typeof ui.range === 'number' ? ui.range : null;
   if (months) { const d = new Date(); d.setMonth(d.getMonth() - months); return d.getTime(); }
   return Math.min(toTs(ex.created), ...allPts.map(p => p.t), now - 864e5);
 }
@@ -2079,7 +2226,6 @@ const ACTIONS = {
     const ri = $(`${setSel(c, i)} input[data-bind=r]`); if (ri) ri.value = s.r;
     s.ok = false; persistEntry(); updateSetsFrom(c, i); refreshMaxUI();
   },
-  range(el) { ui.range = el.dataset.r; $$('.ranges.time .chip').forEach(c => c.classList.toggle('on', c === el)); drawCharts(); },
 
   // Einzelne Übung
   startSingle() { single = { exId: cur.ex.id, entry: newEntry(cur.ex) }; render(); window.scrollTo(0, 0); },
@@ -2272,9 +2418,11 @@ function removeFromTraining(trId, exId) {
 }
 
 const BIND = {
-  homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); },
-  pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); },
+  homeSearch(el) { ui.homeSearch = el.value; $('#exlist').innerHTML = homeExList(); loadPhotos($('#exlist')); tlList = null; updateTimeline(); },
+  pickSearch(el) { ui.pickSearch = el.value; $('#picklist').innerHTML = pickList(pickCandidates()); loadPhotos($('#picklist')); tlList = null; updateTimeline(); },
   desc(el) { autoGrow(el); },
+  // Zeitraum: nur Beschriftung und Diagramm neu, damit der Regler beim Ziehen nicht ersetzt wird
+  rangeSlide(el) { ui.range = RANGE_STEPS[+el.value] ?? 'all'; const l = $('#rangeLbl'); if (l) l.textContent = rangeLabel(); drawCharts(); },
   histW(el) { ui.hist.sets[+el.dataset.i].w = el.value; },
   histR(el) { ui.hist.sets[+el.dataset.i].r = el.value; },
   histD(el) { ui.hist.sets[+el.dataset.i].drops[+el.dataset.k] = el.value; },
